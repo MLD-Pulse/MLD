@@ -11,6 +11,7 @@ import Alerts from './pages/Alerts';
 import Reports from './pages/Reports';
 import AgentSetup from './pages/AgentSetup';
 import MobileAgent from './pages/MobileAgent';
+import { FeedbackProvider } from './components/Feedback';
 
 function App() {
   useEffect(() => {
@@ -22,6 +23,7 @@ function App() {
   }, []);
 
   return (
+    <FeedbackProvider>
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<Login />} />
@@ -41,6 +43,7 @@ function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
+    </FeedbackProvider>
   );
 }
 

@@ -1,242 +1,151 @@
-import { useState, useEffect } from 'react';
-import Sidebar from '../components/Sidebar';
-import { api } from '../api';
+import { useState, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
+import AppLayout from '../components/AppLayout';
+import TimelineModal from '../components/TimelineModal';
+import { useFeedback } from '../components/Feedback';
+import { Avatar, EmptyState, PageHeader, ScoreCell, SkeletonRows, StatCard, TierBadge } from '../components/ui';
+import { api } from '../api';
+import { getScore, getDuration, getTier, formatDuration, formatDateTime, recordTime, statusLabel, isAiCheck } from '../utils/score';
+import { isManagerRole } from '../utils/session';
+
+const PAGE_SIZE = 15;
 
 export default function Reports() {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
-  const [timelineData, setTimelineData] = useState([]);
-  const [selectedReport, setSelectedReport] = useState(null);
+  const [timelineFor, setTimelineFor] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [sessionFilter, setSessionFilter] = useState('all');
+  const [tierFilter, setTierFilter] = useState('all');
+  const [sort, setSort] = useState({ key: 'date', dir: 'desc' });
+  const [page, setPage] = useState(1);
   const [deletingKey, setDeletingKey] = useState(null);
-  const userRole = localStorage.getItem('user_role');
-  const isManager = userRole === 'MANAGER' || userRole === 'ADMIN';
   const [selectedMonth, setSelectedMonth] = useState(() => {
     const today = new Date();
     return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
   });
+  const isManager = isManagerRole();
+  const navigate = useNavigate();
+  const { toast, confirm } = useFeedback();
 
   const fetchReports = async () => {
     try {
       const result = await api.get('/engagement');
-      if (Array.isArray(result)) {
-        setData(result);
-      }
+      if (Array.isArray(result)) setData(result);
     } catch (error) {
-      console.error("Failed to load reports", error);
+      console.error('Failed to load reports', error);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
+    if (!localStorage.getItem('uuid_token')) { navigate('/'); return undefined; }
     fetchReports();
     const interval = setInterval(fetchReports, 5000);
     return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const getEmpScore = (emp) => {
-    if (!emp) return 0;
-    if (typeof emp.focusedChecks === 'number' && typeof emp.totalChecks === 'number' && emp.totalChecks > 0) {
-      return Math.min(100, Math.max(0, Math.round((emp.focusedChecks / emp.totalChecks) * 100)));
-    }
-    const raw = Number(emp.score !== undefined && emp.score !== null ? emp.score : emp.attentionScore);
-    if (isNaN(raw)) return 0;
-    if (raw > 0 && raw <= 1) return Math.min(100, Math.max(0, Math.round(raw * 100)));
-    return Math.min(100, Math.max(0, Math.round(raw)));
-  };
+  useEffect(() => { setPage(1); }, [searchTerm, sessionFilter, tierFilter, sort]);
 
-  const formatDuration = (seconds) => {
-    if (!seconds || isNaN(seconds) || seconds <= 0) return '0s';
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    if (mins === 0) return `${secs}s`;
-    return `${mins}m ${secs}s`;
-  };
-
-  const getEmpDuration = (emp) => {
-    if (!emp) return 0;
-    if (emp.durationSeconds !== undefined && Number(emp.durationSeconds) > 0) return Number(emp.durationSeconds);
-    if (emp.totalChecks !== undefined && Number(emp.totalChecks) > 0) return Number(emp.totalChecks) * 10;
-    if (emp.duration !== undefined && Number(emp.duration) > 0) return Number(emp.duration);
-    return 0;
-  };
-
-
+  const rowKey = (emp) => (emp.id ? `id_${emp.id}` : `ts_${emp.timestamp}_${emp.name}`);
 
   const handleDeleteReport = async (emp) => {
-    const reportIdentifier = emp.name || 'this participant';
-    const timeDisplay = (emp.joinTime || emp.timestamp) ? new Date(emp.joinTime || emp.timestamp).toLocaleString() : '';
-    if (!window.confirm(`Are you sure you want to delete the report for "${reportIdentifier}" (${timeDisplay})? This action cannot be undone.`)) {
-      return;
-    }
-
-    const key = emp.id ? `id_${emp.id}` : `ts_${emp.timestamp}`;
+    const t = recordTime(emp);
+    const ok = await confirm({
+      title: 'Delete this report?',
+      message: `The report for ${emp.name || 'this participant'}${t ? ` (${formatDateTime(t)})` : ''} will be permanently deleted.`,
+      confirmLabel: 'Delete',
+      danger: true,
+    });
+    if (!ok) return;
+    const key = rowKey(emp);
     try {
       setDeletingKey(key);
       const params = new URLSearchParams();
       if (emp.id) params.append('id', emp.id);
       if (emp.timestamp) params.append('timestamp', emp.timestamp);
       if (emp.sessionCode) params.append('sessionCode', emp.sessionCode);
-
       const res = await api.delete(`/engagement?${params.toString()}`);
       if (res && res.success) {
-        setData(prev => prev.filter(item => {
-          if (emp.id && item.id) return item.id !== emp.id;
-          return item.timestamp !== emp.timestamp;
-        }));
+        setData(prev => prev.filter(item => (emp.id && item.id ? item.id !== emp.id : item.timestamp !== emp.timestamp)));
+        toast('Report deleted', 'success');
       } else {
-        alert(res?.message || 'Failed to delete report.');
+        toast(res?.message || 'Failed to delete report.', 'error');
       }
     } catch (err) {
       console.error('Delete error:', err);
-      alert('Failed to delete report. Please try again.');
+      toast('Failed to delete report. Please try again.', 'error');
     } finally {
       setDeletingKey(null);
     }
   };
 
-  const openTimeline = (timeline, emp = null) => {
-    setTimelineData(timeline || []);
-    setSelectedReport(emp);
-    setShowModal(true);
-  };
+  const sessions = useMemo(() => Array.from(new Set(data.map(d => d.sessionCode).filter(Boolean))), [data]);
 
-  const exportTimelineToExcel = async () => {
-    if (!timelineData || timelineData.length === 0) {
-      alert("No timeline activity to export.");
-      return;
-    }
-    const participantName = selectedReport?.name || 'Participant';
-    const scorePct = getEmpScore(selectedReport);
-    const sessionTime = (selectedReport?.joinTime || selectedReport?.timestamp)
-      ? new Date(selectedReport.joinTime || selectedReport.timestamp).toLocaleString()
-      : new Date().toLocaleString();
-
-    const workbook = new ExcelJS.Workbook();
-    const worksheet = workbook.addWorksheet('Timeline Activity');
-
-    worksheet.mergeCells('A1:C1');
-    worksheet.getCell('A1').value = 'Meeting Leech Detector — Session Timeline Activity';
-    worksheet.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FF1E293B' } };
-    worksheet.getCell('A1').alignment = { vertical: 'middle', horizontal: 'left' };
-
-    worksheet.getCell('A2').value = `Participant: ${participantName}`;
-    worksheet.getCell('B2').value = `Avg Score: ${scorePct}%`;
-    worksheet.getCell('C2').value = `Date & Time: ${sessionTime}`;
-    ['A2', 'B2', 'C2'].forEach(ref => {
-      worksheet.getCell(ref).font = { italic: true, color: { argb: 'FF475569' } };
+  const filteredData = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    const rows = data.filter(emp => {
+      if (q && !(emp.name || '').toLowerCase().includes(q)) return false;
+      if (sessionFilter !== 'all' && emp.sessionCode !== sessionFilter) return false;
+      if (tierFilter !== 'all' && getTier(getScore(emp)).key !== tierFilter) return false;
+      return true;
     });
+    const dir = sort.dir === 'asc' ? 1 : -1;
+    const val = (r) => {
+      if (sort.key === 'name') return (r.name || '').toLowerCase();
+      if (sort.key === 'score') return getScore(r);
+      if (sort.key === 'duration') return getDuration(r);
+      const t = new Date(recordTime(r) || 0).getTime();
+      return isNaN(t) ? 0 : t;
+    };
+    return [...rows].sort((a, b) => (val(a) > val(b) ? dir : val(a) < val(b) ? -dir : 0));
+  }, [data, searchTerm, sessionFilter, tierFilter, sort]);
 
-    worksheet.addRow([]);
+  const pages = Math.max(1, Math.ceil(filteredData.length / PAGE_SIZE));
+  const pageRows = filteredData.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const avg = filteredData.length ? Math.round(filteredData.reduce((a, r) => a + getScore(r), 0) / filteredData.length) : 0;
+  const lowCount = filteredData.filter(r => getScore(r) < 50).length;
+  const monthLabel = (() => {
+    const [y, m] = selectedMonth.split('-');
+    return new Date(parseInt(y, 10), parseInt(m, 10) - 1).toLocaleString('default', { month: 'long' });
+  })();
 
-    const headerRow = worksheet.addRow(['Time (s)', 'Active Window / Application', 'Classification']);
-    headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    headerRow.eachCell(cell => {
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FF2563EB' }
-      };
-      cell.alignment = { vertical: 'middle' };
-    });
-
-    worksheet.columns = [
-      { width: 14 },
-      { width: 55 },
-      { width: 24 }
-    ];
-
-    timelineData.forEach((check, index) => {
-      const timeSec = `${index * 10}s`;
-      const winName = check.window || "Desktop Workspace";
-      const lowerWin = winName.toLowerCase();
-      const isFocused = check.focused;
-      const isAi = check.aiDetected || lowerWin.includes('[ai detected') || lowerWin.includes('[ai tool') || lowerWin.includes('capture evasion');
-      const classification = isAi ? 'AI Assistance Detected' : (isFocused ? 'Focused' : 'Distracted');
-
-      const row = worksheet.addRow([timeSec, winName, classification]);
-      const bgColor = isAi ? 'FFFFE4E6' : (isFocused ? 'FFDCFCE7' : 'FFFEE2E2');
-      const textColor = isAi ? 'FF991B1B' : (isFocused ? 'FF166534' : 'FF991B1B');
-
-      row.getCell(3).font = { bold: true, color: { argb: textColor } };
-      row.getCell(3).fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: bgColor }
-      };
-    });
-
-    const buffer = await workbook.xlsx.writeBuffer();
-    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    const safeName = participantName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    saveAs(blob, `${safeName}_Timeline_Activity.xlsx`);
-  };
-
-  const exportTimelineToCsv = () => {
-    if (!timelineData || timelineData.length === 0) {
-      alert("No timeline activity to export.");
-      return;
-    }
-    const participantName = selectedReport?.name || 'Participant';
-    const csvRows = [['Time (s)', 'Active Window', 'Classification']];
-
-    timelineData.forEach((check, index) => {
-      const timeSec = `${index * 10}s`;
-      const winName = (check.window || "Desktop Workspace").replace(/"/g, '""');
-      const lowerWin = winName.toLowerCase();
-      const isFocused = check.focused;
-      const isAi = check.aiDetected || lowerWin.includes('[ai detected') || lowerWin.includes('[ai tool') || lowerWin.includes('capture evasion');
-      const classification = isAi ? 'AI Assistance Detected' : (isFocused ? 'Focused' : 'Distracted');
-      csvRows.push([timeSec, `"${winName}"`, classification]);
-    });
-
-    const csvContent = csvRows.map(e => e.join(',')).join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const safeName = participantName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    saveAs(blob, `${safeName}_Timeline_Activity.csv`);
-  };
-
-  const filteredData = data.filter(emp => emp.name.toLowerCase().includes(searchTerm.toLowerCase()));
+  const toggleSort = (key) => setSort(s => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: key === 'name' ? 'asc' : 'desc' }));
+  const sortHeader = (k, children, width) => (
+    <th scope="col" key={k} style={{ width }} aria-sort={sort.key === k ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button type="button" className={`sort-btn ${sort.key === k ? 'active' : ''}`} onClick={() => toggleSort(k)}>
+        {children}
+        <i className={`bi ${sort.key !== k ? 'bi-chevron-expand' : sort.dir === 'asc' ? 'bi-chevron-up' : 'bi-chevron-down'}`} aria-hidden="true" />
+      </button>
+    </th>
+  );
 
   const handleExport = async () => {
-    if (filteredData.length === 0) {
-      alert("No data to export.");
-      return;
-    }
-
+    if (filteredData.length === 0) { toast('No data to export.', 'error'); return; }
     const [year, month] = selectedMonth.split('-');
     const dataForMonth = filteredData.filter(emp => {
-      const timeStr = emp.joinTime || emp.timestamp || new Date().toISOString();
-      const date = new Date(timeStr);
-      return date.getFullYear() === parseInt(year) && (date.getMonth() + 1) === parseInt(month);
+      const date = new Date(recordTime(emp) || new Date().toISOString());
+      return date.getFullYear() === parseInt(year, 10) && (date.getMonth() + 1) === parseInt(month, 10);
     });
-
-    if (dataForMonth.length === 0) {
-      alert(`No data found for ${selectedMonth}`);
-      return;
-    }
+    if (dataForMonth.length === 0) { toast(`No records found for ${monthLabel} ${year}.`, 'error'); return; }
 
     const groupedByDay = {};
     dataForMonth.forEach(emp => {
-      const timeStr = emp.joinTime || emp.timestamp || new Date().toISOString();
-      const date = new Date(timeStr);
+      const date = new Date(recordTime(emp) || new Date().toISOString());
       const day = date.getDate();
       if (!groupedByDay[day]) groupedByDay[day] = [];
       groupedByDay[day].push({ ...emp, dateObj: date });
     });
 
     const workbook = new ExcelJS.Workbook();
-    const monthName = new Date(parseInt(year), parseInt(month) - 1).toLocaleString('default', { month: 'short' });
-
+    const monthName = new Date(parseInt(year, 10), parseInt(month, 10) - 1).toLocaleString('default', { month: 'short' });
     Object.keys(groupedByDay).sort((a, b) => a - b).forEach(day => {
-      const sheetName = `${monthName} ${day}`;
-      const worksheet = workbook.addWorksheet(sheetName);
-
-      worksheet.columns = [
+      const ws = workbook.addWorksheet(`${monthName} ${day}`);
+      ws.columns = [
         { header: 'Participant', key: 'name', width: 22 },
         { header: 'Session Code', key: 'sessionCode', width: 16 },
         { header: 'Duration', key: 'duration', width: 14 },
@@ -244,268 +153,127 @@ export default function Reports() {
         { header: 'Status', key: 'status', width: 18 },
         { header: 'Date & Time', key: 'dateTime', width: 25 },
       ];
-
-      worksheet.getRow(1).font = { bold: true };
-      worksheet.getRow(1).fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FFE0E0E0' }
-      };
-
+      ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4F46E5' } };
       groupedByDay[day].forEach(emp => {
-        const score = getEmpScore(emp);
-        const statusText = emp.status && emp.status.trim() !== ''
-            ? emp.status
-            : (score > 75 ? 'Engaged' : (score >= 50 ? 'Focused' : 'Low Engagement'));
-        const dur = formatDuration(getEmpDuration(emp));
-        
-        const row = worksheet.addRow({
+        const score = getScore(emp);
+        const row = ws.addRow({
           name: emp.name,
           sessionCode: emp.sessionCode || '—',
-          duration: dur,
+          duration: formatDuration(getDuration(emp)),
           score: `${score}%`,
-          status: statusText,
-          dateTime: emp.dateObj.toLocaleString()
+          status: statusLabel(emp, score),
+          dateTime: emp.dateObj.toLocaleString(),
         });
-
-        const fillColor = score > 75 ? 'FFDCFCE7' : (score >= 50 ? 'FFFEF3C7' : 'FFFEE2E2');
-        row.eachCell((cell) => {
-          cell.fill = {
-            type: 'pattern',
-            pattern: 'solid',
-            fgColor: { argb: fillColor }
-          };
-        });
+        const fill = score > 75 ? 'FFDCFCE7' : (score >= 50 ? 'FFFEF3C7' : 'FFFEE2E2');
+        row.eachCell(cell => { cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } }; });
       });
     });
-
     const buffer = await workbook.xlsx.writeBuffer();
-    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    saveAs(blob, `${monthName}_Engagement_Score.xlsx`);
+    saveAs(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `${monthName}_Engagement_Score.xlsx`);
+    toast(`Exported ${dataForMonth.length} records for ${monthLabel}`, 'success');
   };
 
   return (
-    <>
-      <Sidebar />
-      <main className="main-content">
-          <header className="top-navbar mb-4 rounded-3 glass-card">
-              <div className="d-flex align-items-center">
-                  <h4 className="mb-0 fw-bold">Engagement Reports</h4>
-              </div>
-          </header>
+    <AppLayout>
+      <PageHeader title="Engagement reports" subtitle="Every participant record from past and live sessions">
+        <input type="month" className="form-control" style={{ width: 170 }} value={selectedMonth} onChange={e => setSelectedMonth(e.target.value)} aria-label="Month to export" />
+        <button type="button" onClick={handleExport} className="btn btn-primary">
+          <i className="bi bi-download me-2" aria-hidden="true" />Export {monthLabel} (.xlsx)
+        </button>
+      </PageHeader>
 
-          <div className="card glass-card mb-4">
-              <div className="card-body">
-                  <div className="row align-items-center g-3">
-                      <div className="col-md-6">
-                          <label className="form-label text-muted small">Search Participant</label>
-                          <div className="input-group">
-                              <span className="input-group-text bg-transparent border-secondary text-muted"><i className="bi bi-search"></i></span>
-                              <input type="text" className="form-control" placeholder="Search by name..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
-                          </div>
-                      </div>
-                      <div className="col-md-3">
-                          <label className="form-label text-muted small">Export Month</label>
-                          <input type="month" className="form-control" value={selectedMonth} onChange={e => setSelectedMonth(e.target.value)} />
-                      </div>
-                      <div className="col-md-3 d-flex align-items-end">
-                          <button onClick={handleExport} className="btn btn-primary w-100"><i className="bi bi-file-earmark-spreadsheet me-2"></i>Export Report</button>
-                      </div>
-                  </div>
-              </div>
-          </div>
+      <section className="stat-grid" aria-label="Summary">
+        <StatCard label="Records shown" icon="bi-list-ul" value={filteredData.length} meta={`${data.length} in total`} />
+        <StatCard label="Sessions" icon="bi-collection" value={sessions.length} />
+        <StatCard label="Average score" icon="bi-activity" value={`${avg}%`} valueClass={filteredData.length ? `text-${getTier(avg).key}` : ''} />
+        <StatCard label="Low-focus records" icon="bi-exclamation-triangle" value={lowCount} valueClass={lowCount ? 'text-low' : ''} />
+      </section>
 
-          <div className="card glass-card">
-              <div className="card-body p-0">
-                  <div className="table-responsive">
-                      <table className="table table-hover align-middle mb-0">
-                          <thead className="bg-transparent">
-                              <tr>
-                                  <th scope="col" className="ps-4">Participant</th>
-                                  <th scope="col">Session</th>
-                                  <th scope="col">Duration</th>
-                                  <th scope="col">Attention Score</th>
-                                  <th scope="col">Status</th>
-                                  <th scope="col">Date & Time</th>
-                                  <th scope="col">Actions</th>
-                              </tr>
-                          </thead>
-                          <tbody>
-                              {loading && data.length === 0 ? (
-                                  <tr>
-                                      <td colSpan="7" className="text-center py-4 text-muted">
-                                          <div className="spinner-border spinner-border-sm text-primary me-2" role="status"></div>
-                                          Loading reports...
-                                      </td>
-                                  </tr>
-                              ) : filteredData.length === 0 ? (
-                                  <tr>
-                                      <td colSpan="7" className="text-center py-4 text-muted">No records found.</td>
-                                  </tr>
-                              ) : (
-                                  filteredData.map((emp, i) => {
-                                      const score = getEmpScore(emp);
-                                      const statusBadge = score > 75 ? 'success' : (score >= 50 ? 'warning' : 'danger');
-                                      const statusText = emp.status && emp.status.trim() !== '' 
-                                          ? emp.status 
-                                          : (score > 75 ? 'Engaged' : (score >= 50 ? 'Focused' : 'Low Engagement'));
-                                      const dur = formatDuration(getEmpDuration(emp));
-                                      
-                                      return (
-                                          <tr key={i}>
-                                              <td className="ps-4 fw-medium text-dark">{emp.name}</td>
-                                              <td>
-                                                  <span className="badge bg-light text-secondary border font-monospace px-2.5 py-1">
-                                                      {emp.sessionCode || '—'}
-                                                  </span>
-                                              </td>
-                                              <td className="text-secondary small">{dur}</td>
-                                              <td>
-                                                  <div className="d-flex align-items-center gap-2">
-                                                      <span className={`fw-bold text-${statusBadge}`} style={{ minWidth: '40px' }}>
-                                                          {score}%
-                                                      </span>
-                                                      <div className="progress flex-grow-1" style={{ height: '6px', width: '60px', backgroundColor: '#e2e8f0' }}>
-                                                          <div className={`progress-bar bg-${statusBadge}`} style={{ width: `${score}%` }}></div>
-                                                      </div>
-                                                  </div>
-                                              </td>
-                                              <td><span className={`badge badge-soft-${statusBadge} px-3 py-1.5 rounded-pill`}>{statusText}</span></td>
-                                              <td className="text-secondary small">{(emp.joinTime || emp.timestamp) ? new Date(emp.joinTime || emp.timestamp).toLocaleString() : new Date().toLocaleString()}</td>
-                                              <td className="text-nowrap">
-                                                   <button className="btn btn-sm btn-outline-primary me-2 shadow-xs" onClick={() => openTimeline(emp.timeline, emp)}>
-                                                       <i className="bi bi-clock-history me-1"></i>View Timeline
-                                                   </button>
-                                                   {isManager && !emp.isLive && (
-                                                       <button 
-                                                           className="btn btn-sm btn-outline-danger shadow-xs" 
-                                                           title="Delete this report"
-                                                           disabled={deletingKey === (emp.id ? `id_${emp.id}` : `ts_${emp.timestamp}`)}
-                                                           onClick={() => handleDeleteReport(emp)}
-                                                       >
-                                                           {deletingKey === (emp.id ? `id_${emp.id}` : `ts_${emp.timestamp}`) ? (
-                                                               <span className="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
-                                                           ) : (
-                                                               <i className="bi bi-trash"></i>
-                                                           )}
-                                                       </button>
-                                                   )}
-                                               </td>
-                                          </tr>
-                                      );
-                                  })
-                              )}
-                          </tbody>
-                      </table>
-                  </div>
-              </div>
-          </div>
-      </main>
-
-      {/* Timeline Modal */}
-      {showModal && (
-        <div className="modal fade show" style={{ display: 'block', backgroundColor: 'rgba(0,0,0,0.5)' }} tabIndex="-1">
-            <div className="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
-                <div className="modal-content bg-white border-secondary">
-                    <div className="modal-header border-secondary d-flex justify-content-between align-items-center">
-                        <div className="d-flex align-items-center gap-2">
-                            <i className="bi bi-clock-history text-primary fs-5"></i>
-                            <h5 className="modal-title mb-0">Session Timeline Activity</h5>
-                            {selectedReport?.name && (
-                                <span className="badge bg-light text-dark border ms-2">
-                                    {selectedReport.name}
-                                </span>
-                            )}
-                        </div>
-                        <div className="d-flex align-items-center gap-2">
-                            <button
-                                type="button"
-                                className="btn btn-sm btn-outline-success d-flex align-items-center gap-1 shadow-sm"
-                                onClick={exportTimelineToExcel}
-                                disabled={!timelineData || timelineData.length === 0}
-                                title="Export Timeline to Excel"
-                            >
-                                <i className="bi bi-file-earmark-excel me-1"></i>Export
-                            </button>
-                            <button type="button" className="btn-close" onClick={() => setShowModal(false)}></button>
-                        </div>
-                    </div>
-                    <div className="modal-body p-0">
-                        <div className="table-responsive">
-                            <table className="table table-hover mb-0">
-                                <thead>
-                                    <tr>
-                                        <th className="ps-4">Time (s)</th>
-                                        <th>Active Window</th>
-                                        <th>Classification</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {timelineData.length === 0 ? (
-                                        <tr>
-                                            <td colSpan="3" className="text-center py-4 text-muted">No timeline activity stored.</td>
-                                        </tr>
-                                    ) : (
-                                        timelineData.map((check, index) => {
-                                            const timeSec = index * 10;
-                                            const winName = check.window || "Desktop Workspace";
-                                            const lowerWin = winName.toLowerCase();
-                                            const isMeetingOrWorkspace = check.focused;
-                                            const isAi = check.aiDetected || lowerWin.includes('[ai detected') || lowerWin.includes('[ai tool') || lowerWin.includes('capture evasion');
-
-                                            return (
-                                                <tr key={index} className={isAi ? "table-danger bg-danger bg-opacity-10" : ""}>
-                                                    <td className="ps-4 fw-bold">{timeSec}s</td>
-                                                    <td>
-                                                        <small className={isAi ? "text-danger fw-semibold" : "text-secondary"}>
-                                                            {isAi && <i className="bi bi-robot me-1 text-danger"></i>}
-                                                            {winName}
-                                                        </small>
-                                                    </td>
-                                                    <td>
-                                                        {isAi ? (
-                                                            <span className="badge bg-danger rounded-pill px-3 py-1">
-                                                                <i className="bi bi-exclamation-triangle-fill me-1"></i>AI Detected
-                                                            </span>
-                                                        ) : isMeetingOrWorkspace ? (
-                                                            <span className="text-success fw-bold">Focused</span>
-                                                        ) : (
-                                                            <span className="text-danger">Distracted</span>
-                                                        )}
-                                                    </td>
-                                                </tr>
-                                            );
-                                        })
-                                    )}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                    <div className="modal-footer border-secondary d-flex justify-content-between align-items-center">
-                        <div className="d-flex gap-2">
-                            <button
-                                type="button"
-                                className="btn btn-sm btn-success d-flex align-items-center gap-1 shadow-sm"
-                                onClick={exportTimelineToExcel}
-                                disabled={!timelineData || timelineData.length === 0}
-                            >
-                                <i className="bi bi-file-earmark-excel-fill me-1"></i>Export Excel (.xlsx)
-                            </button>
-                            <button
-                                type="button"
-                                className="btn btn-sm btn-outline-primary d-flex align-items-center gap-1 shadow-sm"
-                                onClick={exportTimelineToCsv}
-                                disabled={!timelineData || timelineData.length === 0}
-                            >
-                                <i className="bi bi-filetype-csv me-1"></i>Export CSV
-                            </button>
-                        </div>
-                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowModal(false)}>Close</button>
-                    </div>
-                </div>
+      <section className="mld-card">
+        <div className="mld-card-body d-flex flex-wrap gap-3 align-items-end" style={{ borderBottom: '1px solid var(--border-soft)' }}>
+          <div style={{ flex: '2 1 240px' }}>
+            <label className="form-label" htmlFor="reportSearch">Search participant</label>
+            <div className="position-relative">
+              <i className="bi bi-search position-absolute text-muted" style={{ left: 12, top: '50%', transform: 'translateY(-50%)' }} aria-hidden="true" />
+              <input id="reportSearch" type="search" className="form-control" style={{ paddingLeft: 36 }} placeholder="Search by name" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
             </div>
+          </div>
+          <div style={{ flex: '1 1 160px' }}>
+            <label className="form-label" htmlFor="sessionFilter">Session</label>
+            <select id="sessionFilter" className="form-select" value={sessionFilter} onChange={e => setSessionFilter(e.target.value)}>
+              <option value="all">All sessions</option>
+              {sessions.map(s => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </div>
+          <div className="d-flex flex-wrap gap-2" role="group" aria-label="Filter by status">
+            {[['all', 'All'], ['engaged', 'Engaged'], ['focused', 'Focused'], ['low', 'Low focus']].map(([k, label]) => (
+              <button key={k} type="button" className={`filter-chip ${tierFilter === k ? 'active' : ''}`} style={{ padding: '10px 14px' }} aria-pressed={tierFilter === k} onClick={() => setTierFilter(k)}>{label}</button>
+            ))}
+          </div>
         </div>
-      )}
-    </>
+
+        <div className="table-scroll">
+          <table className="mld-table">
+            <thead>
+              <tr>
+                {sortHeader('name', 'Participant')}
+                <th scope="col">Session</th>
+                {sortHeader('date', 'Date')}
+                {sortHeader('duration', 'Duration')}
+                {sortHeader('score', 'Score')}
+                <th scope="col">Status</th>
+                <th scope="col" className="text-end">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading && data.length === 0 ? (
+                <SkeletonRows rows={6} cols={7} />
+              ) : pageRows.length === 0 ? (
+                <tr><td colSpan="7"><EmptyState icon="bi-search" title="No records found">{data.length ? 'Try a different search or filter.' : 'Reports appear here after your first session.'}</EmptyState></td></tr>
+              ) : pageRows.map((emp) => {
+                const score = getScore(emp);
+                const key = rowKey(emp);
+                const hasAi = Array.isArray(emp.timeline) && emp.timeline.some(isAiCheck);
+                return (
+                  <tr key={key}>
+                    <td><div className="d-flex align-items-center gap-2 fw-medium"><Avatar name={emp.name} />{emp.name || 'Participant'}{emp.isLive && <span className="chip chip-engaged chip-live"><span className="chip-dot" />Live</span>}</div></td>
+                    <td className="font-mono" style={{ fontSize: 13 }}>{emp.sessionCode || '—'}</td>
+                    <td className="text-muted text-nowrap" style={{ fontSize: 13 }}>{formatDateTime(recordTime(emp))}</td>
+                    <td className="text-nowrap">{formatDuration(getDuration(emp))}</td>
+                    <td><ScoreCell score={score} /></td>
+                    <td><div className="d-flex gap-1 flex-wrap"><TierBadge score={score} label={statusLabel(emp, score)} />{hasAi && <span className="chip chip-low"><i className="bi bi-robot" aria-hidden="true" />AI</span>}</div></td>
+                    <td className="text-end text-nowrap">
+                      <button type="button" className="btn btn-sm btn-light me-2" onClick={() => setTimelineFor(emp)}>
+                        <i className="bi bi-clock-history me-1" aria-hidden="true" />Timeline
+                      </button>
+                      {isManager && !emp.isLive && (
+                        <button type="button" className="icon-btn danger" style={{ width: 32, height: 32, verticalAlign: 'middle' }}
+                          aria-label={`Delete report for ${emp.name || 'participant'}`} disabled={deletingKey === key} onClick={() => handleDeleteReport(emp)}>
+                          {deletingKey === key ? <span className="spinner-border spinner-border-sm" aria-hidden="true" /> : <i className="bi bi-trash" aria-hidden="true" />}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {filteredData.length > 0 && (
+          <div className="mld-card-footer d-flex flex-wrap gap-2 justify-content-between align-items-center" style={{ fontSize: 13 }}>
+            <span className="text-muted">Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, filteredData.length)} of {filteredData.length}</span>
+            <nav className="d-flex gap-1" aria-label="Pagination">
+              <button type="button" className="btn btn-sm btn-light" disabled={page === 1} onClick={() => setPage(p => p - 1)}>Previous</button>
+              <span className="px-2 align-self-center text-muted">Page {page} of {pages}</span>
+              <button type="button" className="btn btn-sm btn-light" disabled={page === pages} onClick={() => setPage(p => p + 1)}>Next</button>
+            </nav>
+          </div>
+        )}
+      </section>
+
+      <TimelineModal open={Boolean(timelineFor)} onClose={() => setTimelineFor(null)} timeline={timelineFor?.timeline || []} report={timelineFor} />
+    </AppLayout>
   );
 }

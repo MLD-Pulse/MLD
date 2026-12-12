@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { api } from '../api';
-
-const GOOGLE_CLIENT_ID = '117803210601-81apks2hhlv1p4og1g5knp85375r69em.apps.googleusercontent.com';
+import AuthLayout, { PasswordInput, PasswordRules, mountGoogleButton } from '../components/AuthLayout';
+import { Modal } from '../components/ui';
 
 export default function Login() {
   const [email, setEmail] = useState('');
@@ -20,7 +20,7 @@ export default function Login() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotError, setForgotError] = useState('');
-  const [forgotSuccess, setForgotSuccess] = useState('');
+  const [, setForgotSuccess] = useState('');
   const [devOtpHint, setDevOtpHint] = useState('');
 
   useEffect(() => {
@@ -67,38 +67,9 @@ export default function Login() {
     }
   };
 
-  useEffect(() => {
-    const initGoogle = () => {
-      if (window.google?.accounts?.id) {
-        window.google.accounts.id.initialize({
-          client_id: GOOGLE_CLIENT_ID,
-          callback: handleGoogleCallback,
-          auto_select: false
-        });
-        const btnContainer = document.getElementById('googleSignInBtn');
-        if (btnContainer) {
-          btnContainer.innerHTML = '';
-          window.google.accounts.id.renderButton(btnContainer, {
-            theme: 'outline',
-            size: 'large',
-            width: '100%',
-            text: 'signin_with',
-            shape: 'rectangular'
-          });
-        }
-      }
-    };
-
-    initGoogle();
-    const timer = setInterval(() => {
-      if (window.google?.accounts?.id) {
-        initGoogle();
-        clearInterval(timer);
-      }
-    }, 400);
-
-    return () => clearInterval(timer);
-  }, []);
+  useEffect(() => mountGoogleButton('googleSignInBtn', handleGoogleCallback, 'signin_with'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -214,246 +185,103 @@ export default function Login() {
     setShowForgotModal(false);
   };
 
+  const forgotTitle = forgotStep === 3 ? 'Password updated' : 'Reset your password';
+
   return (
-    <div className="auth-layout">
-        {/* Left Brand Panel */}
-        <div className="auth-brand-panel">
-            <div className="auth-glow-orb orb-1"></div>
-            <div className="auth-glow-orb orb-2"></div>
+    <AuthLayout
+      title="See who is really in the meeting."
+      tagline="MLD measures focus during live sessions so hosts can spot disengagement early and keep meetings worth everyone's time."
+    >
+      <h2>Welcome back</h2>
+      <p className="lead-text">Sign in to your workspace</p>
 
-            <div className="auth-brand-content">
-                <div className="auth-brand-icon mb-4">
-                    <img src="/logo.png" alt="MLD" width="68" height="68" className="rounded-4 shadow" />
-                </div>
-                <h1 className="fw-bold display-5 mb-3">Meeting Leech Detector</h1>
-                <p className="auth-tagline">
-                    AI-powered telemetry and analytics to measure true meeting engagement. Identify active contributors,
-                    track focus metrics, and eliminate wasted time.
-                </p>
-            </div>
+      {error && <div className="alert alert-danger py-2 px-3 mb-3" style={{ fontSize: 14 }} role="alert"><i className="bi bi-exclamation-circle me-2" aria-hidden="true" />{error}</div>}
+
+      <form id="loginForm" onSubmit={handleSubmit} className="d-flex flex-column gap-3">
+        <div>
+          <label htmlFor="email" className="form-label">Email</label>
+          <input type="email" className="form-control auth-input" id="email" placeholder="you@company.com" autoComplete="email" required
+            value={email} onChange={e => setEmail(e.target.value)} />
         </div>
-
-        {/* Right Form Panel */}
-        <div className="auth-form-panel">
-            <div className="auth-form-card text-center">
-                <h3 className="fw-bold mb-1">Welcome Back</h3>
-                
-                {error && <div className="alert alert-danger text-start small mb-3">{error}</div>}
-                
-                {/* Standard Email & Password Login Form */}
-                <form id="loginForm" className="text-start mb-3" onSubmit={handleSubmit}>
-                    <div className="mb-3">
-                        <label htmlFor="email" className="form-label fw-semibold text-muted small mb-1">EMAIL ADDRESS</label>
-                        <input type="email" className="form-control auth-input" id="email" placeholder="Enter your email" required
-                               value={email} onChange={e => setEmail(e.target.value)} />
-                    </div>
-                    <div className="mb-3">
-                        <div className="d-flex justify-content-between align-items-center mb-1">
-                            <label htmlFor="password" className="form-label fw-semibold text-muted small mb-0">PASSWORD</label>
-                            <button
-                                type="button"
-                                className="btn btn-link p-0 text-decoration-none small text-primary"
-                                style={{ fontSize: '0.80rem' }}
-                                onClick={openForgotPassword}
-                            >
-                                Forgot password?
-                            </button>
-                        </div>
-                        <input type="password" className="form-control auth-input" id="password" placeholder="Enter your password" required
-                               value={password} onChange={e => setPassword(e.target.value)} />
-                    </div>
-                    <button type="submit" className="btn btn-primary w-100 py-2 fw-bold shadow-sm mb-2" disabled={loading}>
-                        <i className="bi bi-box-arrow-in-right me-1"></i> {loading ? 'Signing In...' : 'Sign In'}
-                    </button>
-                </form>
-
-                <div className="d-flex align-items-center my-3">
-                    <hr className="flex-grow-1 text-muted opacity-25" />
-                    <span className="px-2 text-muted extra-small text-uppercase fw-semibold" style={{fontSize: '0.75rem'}}>OR CONTINUE WITH</span>
-                    <hr className="flex-grow-1 text-muted opacity-25" />
-                </div>
-
-                <div className="d-flex justify-content-center mb-3 mt-2" style={{ minHeight: '44px' }}>
-                    <div id="googleSignInBtn" className="w-100 d-flex justify-content-center"></div>
-                </div>
-
-                <div className="mt-3 pt-3 border-top">
-                    <p className="text-muted small mb-2">Don't have an account?</p>
-                    <Link to="/organization-signup" className="btn btn-outline-primary w-100 mb-2 fw-semibold">Register your Workspace</Link>
-                    <Link to="/employee-signup" className="btn btn-link text-decoration-none w-100">Join as a Participant</Link>
-                </div>
-            </div>
+        <div>
+          <div className="d-flex justify-content-between align-items-center">
+            <label htmlFor="password" className="form-label">Password</label>
+            <button type="button" className="btn btn-link p-0 text-decoration-none fw-semibold mb-1" style={{ fontSize: 13 }} onClick={openForgotPassword}>Forgot password?</button>
+          </div>
+          <PasswordInput id="password" value={password} onChange={e => setPassword(e.target.value)} />
         </div>
+        <button type="submit" className="btn btn-primary auth-btn mt-1" disabled={loading}>
+          {loading ? <><span className="spinner-border spinner-border-sm me-2" aria-hidden="true" />Signing in…</> : 'Sign in'}
+        </button>
+      </form>
 
-        {/* Forgot Password Modal */}
-        {showForgotModal && (
-            <div className="modal fade show d-block" tabIndex="-1" style={{ backgroundColor: 'rgba(0,0,0,0.55)', zIndex: 1055 }}>
-                <div className="modal-dialog modal-dialog-centered" style={{ maxWidth: '440px' }}>
-                    <div className="modal-content border-0 shadow-lg rounded-3">
-                        <div className="modal-header border-bottom pb-2">
-                            <h5 className="modal-title fw-bold fs-6 d-flex align-items-center">
-                                <i className="bi bi-shield-lock text-primary me-2 fs-5"></i>
-                                {forgotStep === 3 ? 'Password Reset Complete' : 'Reset Your Password'}
-                            </h5>
-                            <button type="button" className="btn-close" aria-label="Close" onClick={() => setShowForgotModal(false)}></button>
-                        </div>
-                        
-                        <div className="modal-body p-4 text-start">
-                            {forgotError && (
-                                <div className="alert alert-danger py-2 px-3 small mb-3">
-                                    <i className="bi bi-exclamation-triangle-fill me-1"></i> {forgotError}
-                                </div>
-                            )}
-                            
-                            {forgotStep === 1 && (
-                                <form onSubmit={handleRequestResetOtp}>
-                                    <p className="text-muted small mb-3">
-                                        Enter your registered account email. We'll generate a 6-digit verification code to reset your password.
-                                    </p>
-                                    <div className="mb-3">
-                                        <label className="form-label fw-semibold text-muted small mb-1">EMAIL ADDRESS</label>
-                                        <input
-                                            type="email"
-                                            className="form-control auth-input"
-                                            placeholder="Enter your registered email"
-                                            required
-                                            value={forgotEmail}
-                                            onChange={e => setForgotEmail(e.target.value)}
-                                            autoFocus
-                                        />
-                                    </div>
-                                    <button
-                                        type="submit"
-                                        className="btn btn-primary w-100 py-2 fw-semibold shadow-sm"
-                                        disabled={forgotLoading}
-                                    >
-                                        {forgotLoading ? (
-                                            <>
-                                                <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
-                                                Generating Code...
-                                            </>
-                                        ) : (
-                                            <>
-                                                <i className="bi bi-send me-1"></i> Send Verification Code
-                                            </>
-                                        )}
-                                    </button>
-                                </form>
-                            )}
+      <div className="auth-divider">OR</div>
+      <div id="googleSignInBtn" className="d-flex justify-content-center" style={{ minHeight: 44 }}></div>
 
-                            {forgotStep === 2 && (
-                                <form onSubmit={handleResetPasswordSubmit}>
-                                    <div className="d-flex justify-content-between align-items-center mb-2">
-                                        <span className="small text-muted">
-                                            Code sent for: <strong className="text-dark">{forgotEmail}</strong>
-                                        </span>
-                                        <button
-                                            type="button"
-                                            className="btn btn-link p-0 text-decoration-none"
-                                            style={{ fontSize: '0.78rem' }}
-                                            onClick={() => setForgotStep(1)}
-                                        >
-                                            Change Email
-                                        </button>
-                                    </div>
+      <div className="auth-alt">
+        <p className="text-muted mb-2" style={{ fontSize: 14 }}>New to MLD?</p>
+        <div className="d-flex gap-2 flex-wrap">
+          <Link to="/organization-signup" className="btn btn-outline-primary flex-fill">Register a workspace</Link>
+          <Link to="/employee-signup" className="btn btn-light flex-fill" style={{ background: 'var(--primary-soft)', color: 'var(--primary-strong)', borderColor: 'transparent' }}>Join as participant</Link>
+        </div>
+      </div>
 
-                                    {devOtpHint && (
-                                        <div className="alert alert-info py-2 px-3 small d-flex justify-content-between align-items-center mb-3">
-                                            <span>
-                                                <i className="bi bi-info-circle me-1"></i> Verification Code: <strong>{devOtpHint}</strong>
-                                            </span>
-                                            <button
-                                                type="button"
-                                                className="btn btn-sm btn-outline-primary py-0 px-2"
-                                                style={{ fontSize: '0.75rem' }}
-                                                onClick={() => setForgotOtp(devOtpHint)}
-                                            >
-                                                Autofill
-                                            </button>
-                                        </div>
-                                    )}
+      <Modal open={showForgotModal} onClose={() => setShowForgotModal(false)} size="sm" icon={forgotStep === 3 ? 'bi-check-circle' : 'bi-shield-lock'} title={forgotTitle}>
+        {forgotError && <div className="alert alert-danger py-2 px-3 mb-3" style={{ fontSize: 14 }} role="alert">{forgotError}</div>}
 
-                                    <div className="mb-3">
-                                        <label className="form-label fw-semibold text-muted small mb-1">6-DIGIT VERIFICATION CODE</label>
-                                        <input
-                                            type="text"
-                                            maxLength="6"
-                                            className="form-control text-center fw-bold"
-                                            style={{ letterSpacing: '4px', fontSize: '1.2rem' }}
-                                            placeholder="••••••"
-                                            required
-                                            value={forgotOtp}
-                                            onChange={e => setForgotOtp(e.target.value.replace(/\D/g, ''))}
-                                            autoFocus
-                                        />
-                                    </div>
-
-                                    <div className="mb-3">
-                                        <label className="form-label fw-semibold text-muted small mb-1">NEW PASSWORD</label>
-                                        <input
-                                            type="password"
-                                            className="form-control auth-input"
-                                            placeholder="At least 8 chars (1 upper, 1 lower, 1 digit)"
-                                            required
-                                            value={newPassword}
-                                            onChange={e => setNewPassword(e.target.value)}
-                                        />
-                                    </div>
-
-                                    <div className="mb-3">
-                                        <label className="form-label fw-semibold text-muted small mb-1">CONFIRM NEW PASSWORD</label>
-                                        <input
-                                            type="password"
-                                            className="form-control auth-input"
-                                            placeholder="Re-enter new password"
-                                            required
-                                            value={confirmPassword}
-                                            onChange={e => setConfirmPassword(e.target.value)}
-                                        />
-                                    </div>
-
-                                    <button
-                                        type="submit"
-                                        className="btn btn-primary w-100 py-2 fw-semibold shadow-sm mb-2"
-                                        disabled={forgotLoading}
-                                    >
-                                        {forgotLoading ? (
-                                            <>
-                                                <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
-                                                Updating Password...
-                                            </>
-                                        ) : (
-                                            <>
-                                                <i className="bi bi-key-fill me-1"></i> Reset Password
-                                            </>
-                                        )}
-                                    </button>
-                                </form>
-                            )}
-
-                            {forgotStep === 3 && (
-                                <div className="text-center py-2">
-                                    <div className="mb-3 text-success">
-                                        <i className="bi bi-check-circle-fill" style={{ fontSize: '3rem' }}></i>
-                                    </div>
-                                    <h5 className="fw-bold mb-2">Password Reset Successful!</h5>
-                                    <p className="text-muted small mb-4">
-                                        Your account password has been securely updated. You can now log in with your new credentials.
-                                    </p>
-                                    <button
-                                        type="button"
-                                        className="btn btn-primary w-100 py-2 fw-semibold shadow-sm"
-                                        onClick={finishAndSignIn}
-                                    >
-                                        Sign In Now
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-                    </div>
-                </div>
+        {forgotStep === 1 && (
+          <form onSubmit={handleRequestResetOtp} className="d-flex flex-column gap-3">
+            <p className="text-muted m-0" style={{ fontSize: 14 }}>Enter your account email and we will generate a 6-digit code to reset your password.</p>
+            <div>
+              <label className="form-label" htmlFor="forgotEmail">Email</label>
+              <input id="forgotEmail" type="email" className="form-control auth-input" placeholder="you@company.com" required value={forgotEmail} onChange={e => setForgotEmail(e.target.value)} />
             </div>
+            <button type="submit" className="btn btn-primary auth-btn" disabled={forgotLoading}>
+              {forgotLoading ? <><span className="spinner-border spinner-border-sm me-2" aria-hidden="true" />Generating code…</> : 'Send verification code'}
+            </button>
+          </form>
         )}
-    </div>
+
+        {forgotStep === 2 && (
+          <form onSubmit={handleResetPasswordSubmit} className="d-flex flex-column gap-3">
+            <div className="d-flex justify-content-between align-items-center" style={{ fontSize: 13 }}>
+              <span className="text-muted">Code for <b className="text-body">{forgotEmail}</b></span>
+              <button type="button" className="btn btn-link p-0 text-decoration-none" style={{ fontSize: 13 }} onClick={() => setForgotStep(1)}>Change email</button>
+            </div>
+            {devOtpHint && (
+              <div className="info-note justify-content-between align-items-center">
+                <span>Verification code: <b className="font-mono">{devOtpHint}</b></span>
+                <button type="button" className="btn btn-sm btn-outline-primary py-0" onClick={() => setForgotOtp(devOtpHint)}>Autofill</button>
+              </div>
+            )}
+            <div>
+              <label className="form-label" htmlFor="forgotOtp">6-digit code</label>
+              <input id="forgotOtp" type="text" inputMode="numeric" maxLength="6" className="form-control auth-input text-center fw-bold font-mono" style={{ letterSpacing: 6, fontSize: '1.25rem' }}
+                placeholder="000000" required value={forgotOtp} onChange={e => setForgotOtp(e.target.value.replace(/\D/g, ''))} />
+            </div>
+            <div>
+              <label className="form-label" htmlFor="newPassword">New password</label>
+              <PasswordInput id="newPassword" value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="New password" autoComplete="new-password" />
+              <PasswordRules value={newPassword} />
+            </div>
+            <div>
+              <label className="form-label" htmlFor="confirmPassword">Confirm new password</label>
+              <PasswordInput id="confirmPassword" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="Re-enter new password" autoComplete="new-password" />
+            </div>
+            <button type="submit" className="btn btn-primary auth-btn" disabled={forgotLoading}>
+              {forgotLoading ? <><span className="spinner-border spinner-border-sm me-2" aria-hidden="true" />Updating…</> : 'Reset password'}
+            </button>
+          </form>
+        )}
+
+        {forgotStep === 3 && (
+          <div className="text-center py-2">
+            <div className="text-engaged mb-2"><i className="bi bi-check-circle-fill" style={{ fontSize: '2.75rem' }} aria-hidden="true" /></div>
+            <p className="text-muted" style={{ fontSize: 14 }}>Your password has been updated. You can sign in with it now.</p>
+            <button type="button" className="btn btn-primary auth-btn" onClick={finishAndSignIn}>Sign in now</button>
+          </div>
+        )}
+      </Modal>
+    </AuthLayout>
   );
 }

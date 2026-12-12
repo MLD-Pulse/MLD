@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
-import { api, getApiBaseUrl } from '../api';
+import { Link, useNavigate } from 'react-router-dom';
+import { api } from '../api';
+import ParticipantTopBar from '../components/ParticipantTopBar';
+import { useFeedback } from '../components/Feedback';
+import { clearSession, copyText } from '../utils/session';
 import { isMobileDevice } from '../utils/device';
 
 export default function AgentSetup() {
@@ -15,19 +18,23 @@ export default function AgentSetup() {
   const detectedOS = detectUserOS();
   const [selectedOS, setSelectedOS] = useState(detectedOS);
   const [agentStatus, setAgentStatus] = useState('Checking Status...');
-  const [statusClass, setStatusClass] = useState('bg-secondary');
-  const [statusIcon, setStatusIcon] = useState('bi-circle-fill text-warning');
+  const [statusClass, setStatusClass] = useState('chip-neutral');
+  const [statusIcon, setStatusIcon] = useState('bi-hourglass-split');
   const [isConnected, setIsConnected] = useState(false);
   const [isChecking, setIsChecking] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
   const [lastCheckedTime, setLastCheckedTime] = useState(null);
   const [onMobile] = useState(() => isMobileDevice());
+  const navigate = useNavigate();
+  const { toast } = useFeedback();
+  const profileName = localStorage.getItem('username') || '';
+  const workspaceName = localStorage.getItem('org_name') || '';
 
   const token = localStorage.getItem('uuid_token') || '';
 
   const checkAgentStatus = async () => {
     if (!token) {
-      setStatusClass('bg-danger text-white');
+      setStatusClass('chip-low');
       setStatusIcon('bi-x-circle-fill');
       setAgentStatus('Not Logged In');
       setIsConnected(false);
@@ -41,7 +48,7 @@ export default function AgentSetup() {
       try {
         const serverRes = await api.get(`/agent-status?uuid=${encodeURIComponent(token)}`);
         if (serverRes && (serverRes.connected === true || serverRes.status === 'online' || serverRes.active === true)) {
-          setStatusClass('bg-success text-white');
+          setStatusClass('chip-engaged');
           setStatusIcon('bi-check-circle-fill');
           setAgentStatus('Connected & Active');
           setIsConnected(true);
@@ -76,24 +83,24 @@ export default function AgentSetup() {
 
       if (localAgentAlive) {
         if (localAgentUuid === token && token) {
-          setStatusClass('bg-success text-white');
+          setStatusClass('chip-engaged');
           setStatusIcon('bi-check-circle-fill');
           setAgentStatus('Connected & Active');
           setIsConnected(true);
         } else {
-          setStatusClass('bg-warning text-dark');
+          setStatusClass('chip-focused');
           setStatusIcon('bi-exclamation-triangle-fill');
           setAgentStatus('Agent Running (Other Account)');
           setIsConnected(false);
         }
       } else {
-        setStatusClass('bg-warning text-dark');
+        setStatusClass('chip-focused');
         setStatusIcon('bi-exclamation-triangle-fill');
         setAgentStatus('Offline / Waiting for Link');
         setIsConnected(false);
       }
     } catch (e) {
-      setStatusClass('bg-secondary text-white');
+      setStatusClass('chip-neutral');
       setStatusIcon('bi-question-circle');
       setAgentStatus('Error Checking');
       setIsConnected(false);
@@ -113,12 +120,15 @@ export default function AgentSetup() {
     setTimeout(checkAgentStatus, 600);
   };
 
-  const handleCopyToken = () => {
-    if (token) {
-      navigator.clipboard.writeText(token);
+  const handleCopyToken = async () => {
+    if (token && await copyText(token)) {
       setCopiedToken(true);
       setTimeout(() => setCopiedToken(false), 2500);
     }
+  };
+
+  const handleCopyCmd = async (cmd) => {
+    if (await copyText(cmd)) toast('Command copied', 'success');
   };
 
   const protocolLink = `mld-agent://link?token=${token}`;
@@ -179,401 +189,156 @@ export default function AgentSetup() {
   };
 
   const currentOS = osDetails[selectedOS];
+  const steps = [
+    { title: 'Download', desc: currentOS.quickSteps[0].desc, icon: 'bi-download' },
+    { title: currentOS.quickSteps[1].title, desc: currentOS.quickSteps[1].desc, icon: 'bi-play-circle' },
+    { title: 'Link your account', desc: 'Click "Link agent now" to pair the agent with your account automatically.', icon: 'bi-link-45deg' },
+  ];
+  const faqs = [
+    ['Which operating systems are supported?', <>MLD provides desktop agents for <strong>Windows 10/11</strong>, <strong>macOS (Apple Silicon and Intel)</strong> and <strong>Linux (Ubuntu, Debian, Fedora, Arch)</strong>. Phones and tablets can join through the mobile web agent with nothing to install.</>],
+    ['What does the "Link agent now" button do?', <>It sends your pairing token to the installed app through the <code>mld-agent://</code> link handler. When your browser asks, choose <strong>Open MLD Agent</strong> to finish pairing.</>],
+    ['Does the agent monitor anything when no session is active?', <>No. Outside a session the agent stays dormant and sends nothing to the server.</>],
+    ['Do I need to re-link after restarting my computer?', <>No. Once paired, your token is stored in <code>~/.mld_agent.properties</code> and survives reboots.</>],
+  ];
 
   return (
-    <div id="agentSetupPage" className="bg-light" style={{ minHeight: '100vh' }}>
-      
-      {/* Top Navigation */}
-      <nav className="navbar navbar-expand-lg border-bottom sticky-top" style={{ background: 'rgba(255, 255, 255, 0.95)', backdropFilter: 'blur(10px)' }}>
-        <div className="container px-4 py-2">
-          <Link className="navbar-brand d-flex align-items-center text-dark" to="/">
-            <img src="/logo.png" alt="MLD" width="28" height="28" className="me-2 rounded-2 shadow-sm" />
-            <span className="fs-5 fw-bold">MLD Agent Hub</span>
-          </Link>
-          <div className="d-flex align-items-center gap-3">
-            <Link to="/employee-dashboard" className="btn btn-sm btn-outline-primary shadow-sm">
-              <i className="bi bi-speedometer2 me-1"></i>Participant Dashboard
-            </Link>
-            <Link 
-              to="/" 
-              onClick={() => { localStorage.removeItem('uuid_token'); localStorage.removeItem('user_role'); }} 
-              className="btn btn-sm btn-outline-danger shadow-sm"
-            >
-              <i className="bi bi-box-arrow-left me-1"></i>Logout
-            </Link>
+    <div style={{ minHeight: '100vh', background: 'var(--bg)' }}>
+      <ParticipantTopBar profileName={profileName} workspaceName={workspaceName} active="agent" onLogout={() => { clearSession(); navigate('/'); }} />
+
+      <main className="page-narrow d-flex flex-column gap-4">
+        <section className="mld-card mld-card-body d-flex flex-wrap justify-content-between align-items-center gap-4" style={{ padding: 28 }}>
+          <div style={{ maxWidth: 640 }}>
+            <span className="chip chip-primary mb-2"><i className="bi bi-cpu" aria-hidden="true" />MLD desktop agent</span>
+            <h1 className="m-0" style={{ fontSize: '1.75rem', fontWeight: 700 }}>Connect your computer</h1>
+            <p className="text-muted mb-0 mt-2">Install the MLD agent for your operating system so your host can see verified engagement during sessions. Setup takes about a minute.</p>
           </div>
-        </div>
-      </nav>
-
-      {/* Main Content */}
-      <main className="container py-5">
-        
-        {/* Hero Banner with Live Status */}
-        <div className="row mb-4">
-          <div className="col-12">
-            <div className="card glass-card border-0 bg-primary bg-opacity-10 shadow-sm overflow-hidden">
-              <div className="card-body p-4 p-md-5 d-flex justify-content-between align-items-center flex-wrap gap-4">
-                <div>
-                  <div className="d-flex align-items-center gap-2 mb-2">
-                    <span className="badge bg-primary px-3 py-2 rounded-pill"><i className="bi bi-laptop me-1"></i>Cross-Platform Agent Hub</span>
-                    <span className="badge bg-light text-dark border px-3 py-2 rounded-pill"><i className="bi bi-cpu me-1"></i>Seamless Pairing</span>
-                  </div>
-                  <h1 className="fw-bold mb-2 text-dark">Connect Your Workstation</h1>
-                  <p className="text-muted mb-0" style={{ maxWidth: '650px' }}>
-                    Install the native <strong>MLD Agent</strong> for your operating system to participate in meeting telemetry sessions with verified hardware presence.
-                  </p>
-                </div>
-                <div className="text-end">
-                  <div className="p-3 bg-white rounded-3 shadow-sm border text-center" style={{ minWidth: '220px' }}>
-                    <small className="text-muted d-block mb-1 fw-semibold">Live Connection Status</small>
-                    <span className={`badge ${statusClass} fs-6 px-3 py-2 shadow-sm rounded-pill d-inline-flex align-items-center justify-content-center gap-1`}>
-                      {isChecking ? (
-                        <><span className="spinner-border spinner-border-sm me-1"></span> Verifying...</>
-                      ) : (
-                        <><i className={`bi ${statusIcon}`}></i> {agentStatus}</>
-                      )}
-                    </span>
-                    {lastCheckedTime && (
-                      <small className="text-muted d-block mt-2" style={{ fontSize: '0.75rem' }}>
-                        Last checked: {lastCheckedTime}
-                      </small>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
+          <div className="text-center p-3 rounded-3" style={{ background: 'var(--surface-alt)', border: '1px solid var(--border-soft)', minWidth: 240 }}>
+            <div className="text-muted mb-2" style={{ fontSize: 12, fontWeight: 600 }}>Connection status</div>
+            <span className={`chip ${statusClass}`} style={{ padding: '8px 14px', fontSize: 14 }} aria-live="polite">
+              {isChecking ? <><span className="spinner-border spinner-border-sm" aria-hidden="true" />Checking…</> : <><i className={`bi ${statusIcon}`} aria-hidden="true" />{agentStatus}</>}
+            </span>
+            {lastCheckedTime && <div className="text-muted mt-2" style={{ fontSize: 12 }}>Last checked {lastCheckedTime}</div>}
           </div>
-        </div>
+        </section>
 
-        {/* Operating System Selector Tabs */}
-        <div className="row mb-4">
-          <div className="col-12">
-            <div className="card border-0 shadow-sm rounded-3 bg-white p-3">
-              <div className="d-flex align-items-center justify-content-between flex-wrap gap-3">
-                <span className="fw-bold text-dark d-flex align-items-center gap-2">
-                  <i className="bi bi-display text-primary fs-5"></i> Select Your Operating System:
-                </span>
-                <div className="btn-group shadow-sm" role="group">
-                  <button
-                    type="button"
-                    className={`btn px-4 py-2 fw-semibold d-inline-flex align-items-center gap-2 ${selectedOS === 'windows' ? 'btn-primary' : 'btn-outline-secondary'}`}
-                    onClick={() => setSelectedOS('windows')}
-                  >
-                    <i className="bi bi-windows"></i> Windows
-                    {detectedOS === 'windows' && <span className="badge bg-light text-primary border ms-1">Detected</span>}
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn px-4 py-2 fw-semibold d-inline-flex align-items-center gap-2 ${selectedOS === 'macos' ? 'btn-primary' : 'btn-outline-secondary'}`}
-                    onClick={() => setSelectedOS('macos')}
-                  >
-                    <i className="bi bi-apple"></i> macOS
-                    {detectedOS === 'macos' && <span className="badge bg-light text-primary border ms-1">Detected</span>}
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn px-4 py-2 fw-semibold d-inline-flex align-items-center gap-2 ${selectedOS === 'linux' ? 'btn-primary' : 'btn-outline-secondary'}`}
-                    onClick={() => setSelectedOS('linux')}
-                  >
-                    <i className="bi bi-ubuntu"></i> Linux
-                    {detectedOS === 'linux' && <span className="badge bg-light text-primary border ms-1">Detected</span>}
-                  </button>
-                </div>
-              </div>
-            </div>
+        {onMobile && (
+          <div className="info-note" style={{ background: 'var(--focused-soft)', color: 'var(--focused-text)' }}>
+            <i className="bi bi-phone" aria-hidden="true" />
+            <span>On a phone or tablet? Use the <Link to="/mobile-agent" className="fw-semibold">mobile web agent</Link> instead. No install needed.</span>
           </div>
-        </div>
+        )}
 
-        {/* Action Deck & Live Diagnostics */}
-        <div className="row g-4 mb-5">
-          
-          {/* Left Column: Primary Download & Link Action Card */}
-          <div className="col-lg-7">
-            <div className="card border-0 shadow-sm rounded-3 bg-white p-4 p-md-5 text-center h-100 d-flex flex-column justify-content-between">
-              <div>
-                <div className="badge bg-primary bg-opacity-10 text-primary p-3 rounded-circle mb-3 fs-3">
-                  <i className={`bi ${currentOS.icon}`}></i>
-                </div>
-                <h3 className="fw-bold mb-1">MLD Agent for {currentOS.name}</h3>
-                <span className="badge bg-light text-secondary border px-3 py-1.5 rounded-pill mb-3">
-                  {currentOS.badge}
-                </span>
-                <p className="text-muted mb-4" style={{ maxWidth: '480px', margin: '0 auto' }}>
-                  Download the native {currentOS.name} agent and pair your workstation in under 60 seconds.
-                </p>
-
-                {onMobile && (
-                  <div className="alert alert-warning text-start small mb-4">
-                    <i className="bi bi-phone me-2"></i>
-                    Desktop installers are for PC/Mac/Linux. On a phone or tablet? Use the{' '}
-                    <Link to="/mobile-agent" className="alert-link">mobile web agent</Link>{' '}
-                    instead — no install required.
-                  </div>
-                )}
-
-                <div className="d-flex flex-column flex-sm-row gap-3 justify-content-center mb-4 flex-wrap">
-                  <a 
-                    href={currentOS.downloadUrl} 
-                    download={currentOS.filename}
-                    className="btn btn-primary btn-lg px-4 py-3 shadow fs-6 fw-bold d-inline-flex align-items-center justify-content-center"
-                  >
-                    <i className="bi bi-download me-2"></i>Download for {currentOS.name} ({currentOS.fileExt})
-                  </a>
-
-                  {currentOS.debUrl && (
-                    <a 
-                      href={currentOS.debUrl} 
-                      download="mld-agent.deb"
-                      className="btn btn-outline-secondary btn-lg px-3 py-3 shadow-sm fs-6 fw-bold d-inline-flex align-items-center justify-content-center"
-                      title="Download Debian/Ubuntu package"
-                    >
-                      <i className="bi bi-box-seam me-2"></i>Download .deb
-                    </a>
-                  )}
-
-                  <a 
-                    href={protocolLink} 
-                    className="btn btn-outline-primary btn-lg px-4 py-3 shadow-sm fs-6 fw-bold d-inline-flex align-items-center justify-content-center"
-                  >
-                    <i className="bi bi-link-45deg me-2"></i>Link Agent Now
-                  </a>
-                </div>
-
-                <div className="d-flex align-items-center justify-content-center gap-4 text-muted small mb-4 flex-wrap">
-                  <span><i className="bi bi-shield-check text-success me-1"></i>Verified Safe</span>
-                  <span><i className="bi bi-cpu text-info me-1"></i>&lt;0.5% CPU Footprint</span>
-                  <span><i className="bi bi-incognito text-warning me-1"></i>Zero Screen Recording</span>
-                </div>
-              </div>
-
-              {/* Manual Token Fallback */}
-              <div className="p-3 bg-light rounded-3 text-start border mt-3">
-                <div className="d-flex justify-content-between align-items-center mb-2">
-                  <small className="fw-bold text-dark"><i className="bi bi-key-fill text-primary me-1"></i>Your Account Pairing Token</small>
-                  {copiedToken && <span className="badge bg-success text-white">Copied!</span>}
-                </div>
-                <div className="input-group input-group-sm mb-2">
-                  <input 
-                    type="text" 
-                    className="form-control font-monospace bg-white border text-muted" 
-                    value={token || 'Not logged in'} 
-                    readOnly 
-                  />
-                  <button 
-                    className="btn btn-outline-secondary" 
-                    type="button" 
-                    onClick={handleCopyToken}
-                    disabled={!token}
-                  >
-                    <i className="bi bi-clipboard me-1"></i>Copy
-                  </button>
-                </div>
-                <div className="p-2 bg-white rounded border small text-muted font-monospace text-break mb-1">
-                  <code>{currentOS.manualLinkCmd}</code>
-                </div>
-                <small className="text-muted d-block" style={{ fontSize: '0.75rem' }}>
-                  <i className="bi bi-info-circle me-1"></i>{currentOS.manualHint}
-                </small>
-              </div>
-
-            </div>
-          </div>
-
-          {/* Right Column: System Tray & Connection Diagnostic Deck */}
-          <div className="col-lg-5">
-            <div className="card border-0 shadow-sm rounded-3 bg-white p-4 h-100 d-flex flex-column justify-content-between">
-              <div>
-                <h5 className="fw-bold mb-3 text-dark"><i className="bi bi-activity text-primary me-2"></i>Agent Diagnostics</h5>
-                
-                {/* Diagnostics Checklist */}
-                <div className="list-group list-group-flush mb-4">
-                  <div className="list-group-item bg-transparent px-0 py-2 d-flex align-items-center justify-content-between">
-                    <span className="small text-muted"><i className="bi bi-hdd-network me-2 text-primary"></i>Server Backend</span>
-                    <span className="badge bg-success bg-opacity-10 text-success">Online</span>
-                  </div>
-                  <div className="list-group-item bg-transparent px-0 py-2 d-flex align-items-center justify-content-between">
-                    <span className="small text-muted"><i className="bi bi-laptop me-2 text-primary"></i>Desktop Agent Heartbeat</span>
-                    <span className={`badge ${isConnected ? 'bg-success bg-opacity-10 text-success' : 'bg-warning bg-opacity-10 text-warning'}`}>
-                      {isConnected ? 'Active & Receiving' : 'Waiting for Agent'}
-                    </span>
-                  </div>
-                  <div className="list-group-item bg-transparent px-0 py-2 d-flex align-items-center justify-content-between">
-                    <span className="small text-muted"><i className="bi bi-diagram-2 me-2 text-primary"></i>Protocol Handler</span>
-                    <span className="badge bg-info bg-opacity-10 text-info">mld-agent://</span>
-                  </div>
-                  <div className="list-group-item bg-transparent px-0 py-2 d-flex align-items-center justify-content-between">
-                    <span className="small text-muted"><i className="bi bi-shield-check me-2 text-primary"></i>Active Platform</span>
-                    <span className="badge bg-light text-dark border">{currentOS.name}</span>
-                  </div>
-                </div>
-
-                {/* System Tray Guide tailored to OS */}
-                <div className="p-3 bg-light rounded-3 border mb-3">
-                  <h6 className="fw-bold text-dark small mb-2"><i className="bi bi-app-indicator text-primary me-1"></i>{currentOS.trayHelperName}</h6>
-                  <p className="text-muted small mb-2">
-                    {currentOS.trayHelperDesc}
-                  </p>
-                  <ul className="small text-muted ps-3 mb-0">
-                    <li>The agent stays idle until an official meeting session starts.</li>
-                    <li>Telemetry stops and releases hardware immediately when the session ends.</li>
-                  </ul>
-                </div>
-              </div>
-
-              {/* Verify Connection Button */}
-              <button 
-                className="btn btn-outline-primary w-100 py-2 fw-semibold d-flex align-items-center justify-content-center gap-2"
-                onClick={handleVerify}
-                disabled={isChecking}
-              >
-                {isChecking ? (
-                  <><span className="spinner-border spinner-border-sm"></span> Testing Connection...</>
-                ) : (
-                  <><i className="bi bi-arrow-repeat"></i> Test & Refresh Connection</>
-                )}
+        <div className="d-flex flex-wrap align-items-center justify-content-between gap-3">
+          <h2 className="m-0" style={{ fontSize: '1.125rem', fontWeight: 700 }}>Choose your operating system</h2>
+          <div className="segmented" role="group" aria-label="Operating system">
+            {[['windows', 'bi-windows', 'Windows'], ['macos', 'bi-apple', 'macOS'], ['linux', 'bi-ubuntu', 'Linux']].map(([key, icon, label]) => (
+              <button key={key} type="button" className={selectedOS === key ? 'active' : ''} aria-pressed={selectedOS === key} onClick={() => setSelectedOS(key)}>
+                <i className={`bi ${icon}`} aria-hidden="true" />{label}
+                {detectedOS === key && <span className="chip chip-primary" style={{ padding: '0 7px', fontSize: 11 }}>Detected</span>}
               </button>
-
-            </div>
-          </div>
-
-        </div>
-
-        {/* 3-Step Guided Setup Flow */}
-        <div className="row mb-5">
-          <div className="col-12">
-            <h4 className="fw-bold mb-4 text-dark"><i className="bi bi-diagram-3 text-primary me-2"></i>Quick 3-Step Setup for {currentOS.name}</h4>
-          </div>
-
-          {currentOS.quickSteps.map((step, idx) => (
-            <div className="col-md-4 mb-4 mb-md-0" key={idx}>
-              <div className="card h-100 border-0 shadow-sm rounded-3 hover-shadow transition-all bg-white">
-                <div className="card-body p-4 d-flex flex-column">
-                  <div className="d-flex align-items-center gap-3 mb-3">
-                    <div className="badge bg-primary bg-opacity-10 text-primary rounded-circle p-3 fs-5" style={{ width: '48px', height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                      {idx + 1}
-                    </div>
-                    <div>
-                      <h5 className="fw-bold mb-0">{step.title}</h5>
-                      <small className="text-muted">Step {idx + 1}</small>
-                    </div>
-                  </div>
-                  <p className="text-muted small flex-grow-1">
-                    {step.desc}
-                  </p>
-                  <div className="mt-3 pt-3 border-top">
-                    <span className="badge bg-light text-muted border">
-                      <i className={`bi ${currentOS.icon} me-1`}></i>{currentOS.name} Compatible
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Privacy & Enterprise Security Guarantees */}
-        <div className="row g-4 mb-5">
-          <div className="col-md-4">
-            <div className="card border-0 shadow-sm rounded-3 p-4 bg-white h-100">
-              <div className="d-flex align-items-center gap-3 mb-2">
-                <i className="bi bi-shield-lock-fill text-primary fs-3"></i>
-                <h6 className="fw-bold mb-0">Session-Restricted Tracking</h6>
-              </div>
-              <p className="text-muted small mb-0">
-                Zero tracking outside authorized meetings. Telemetry begins strictly when your host starts a session and ends immediately when finished.
-              </p>
-            </div>
-          </div>
-
-          <div className="col-md-4">
-            <div className="card border-0 shadow-sm rounded-3 p-4 bg-white h-100">
-              <div className="d-flex align-items-center gap-3 mb-2">
-                <i className="bi bi-incognito text-success fs-3"></i>
-                <h6 className="fw-bold mb-0">Zero Keystroke / Screen Recording</h6>
-              </div>
-              <p className="text-muted small mb-0">
-                The agent never captures screenshots, keystrokes, or private messages. Only high-level active window titles and engagement states are evaluated.
-              </p>
-            </div>
-          </div>
-
-          <div className="col-md-4">
-            <div className="card border-0 shadow-sm rounded-3 p-4 bg-white h-100">
-              <div className="d-flex align-items-center gap-3 mb-2">
-                <i className="bi bi-lightning-charge-fill text-warning fs-3"></i>
-                <h6 className="fw-bold mb-0">Ultra-Light Footprint</h6>
-              </div>
-              <p className="text-muted small mb-0">
-                Engineered with high-performance native hooks consuming &lt;0.5% CPU and minimal RAM, ensuring smooth operation with zero PC lag.
-              </p>
-            </div>
+            ))}
           </div>
         </div>
 
-        {/* FAQs */}
-        <div className="row">
-          <div className="col-12">
-            <div className="card border-0 shadow-sm rounded-3 bg-white p-4 p-md-5">
-              <h4 className="fw-bold mb-4 text-dark"><i className="bi bi-question-circle text-primary me-2"></i>Frequently Asked Questions</h4>
-              
-              <div className="accordion accordion-flush" id="faqAccordion">
-                <div className="accordion-item bg-transparent">
-                  <h2 className="accordion-header">
-                    <button className="accordion-button collapsed bg-transparent fw-bold" type="button" data-bs-toggle="collapse" data-bs-target="#faq1">
-                      Which operating systems are supported?
-                    </button>
-                  </h2>
-                  <div id="faq1" className="accordion-collapse collapse" data-bs-parent="#faqAccordion">
-                    <div className="accordion-body text-muted small">
-                      MLD provides official desktop agents for <strong>Windows 10/11</strong>, <strong>macOS (Apple Silicon & Intel)</strong>, and <strong>Linux (Ubuntu, Debian, Fedora, Arch)</strong>. Mobile devices (iOS/Android) can participate directly using the web portal without installing software.
-                    </div>
+        <div className="row g-4">
+          <div className="col-lg-7">
+            <section className="mld-card h-100 d-flex flex-column">
+              <div className="mld-card-body d-flex flex-column gap-4" style={{ padding: 28 }}>
+                <div className="d-flex align-items-center gap-3">
+                  <div className="alert-icon" style={{ width: 56, height: 56, fontSize: 26, background: 'var(--primary-soft)', color: 'var(--primary-strong)' }}><i className={`bi ${currentOS.icon.split(' ')[0]}`} aria-hidden="true" /></div>
+                  <div>
+                    <h2 className="m-0" style={{ fontSize: '1.25rem', fontWeight: 700 }}>MLD Agent for {currentOS.name}</h2>
+                    <span className="text-muted" style={{ fontSize: 14 }}>{currentOS.badge}</span>
                   </div>
                 </div>
-
-                <div className="accordion-item bg-transparent">
-                  <h2 className="accordion-header">
-                    <button className="accordion-button collapsed bg-transparent fw-bold" type="button" data-bs-toggle="collapse" data-bs-target="#faq2">
-                      What does the "Link Agent Now" button do?
-                    </button>
-                  </h2>
-                  <div id="faq2" className="accordion-collapse collapse" data-bs-parent="#faqAccordion">
-                    <div className="accordion-body text-muted small">
-                      It sends your pairing token to the installed desktop application via the registered <code>mld-agent://</code> protocol handler. When your browser displays a prompt, click <strong>Open MLD Agent</strong> to complete pairing.
-                    </div>
-                  </div>
+                <div className="d-flex flex-wrap gap-2">
+                  <a href={currentOS.downloadUrl} download={currentOS.filename} className="btn btn-primary btn-lg px-4" style={{ fontSize: 15 }}>
+                    <i className="bi bi-download me-2" aria-hidden="true" />Download {currentOS.fileExt}
+                  </a>
+                  {currentOS.debUrl && (
+                    <a href={currentOS.debUrl} download="mld-agent.deb" className="btn btn-light btn-lg px-3" style={{ fontSize: 15 }}><i className="bi bi-box-seam me-2" aria-hidden="true" />.deb package</a>
+                  )}
+                  <a href={protocolLink} className="btn btn-outline-primary btn-lg px-4" style={{ fontSize: 15 }}><i className="bi bi-link-45deg me-2" aria-hidden="true" />Link agent now</a>
+                </div>
+                <div className="d-flex flex-wrap gap-3 text-muted" style={{ fontSize: 13 }}>
+                  <span><i className="bi bi-shield-check text-engaged me-1" aria-hidden="true" />Session-only tracking</span>
+                  <span><i className="bi bi-incognito me-1" aria-hidden="true" />No screen recording</span>
+                  <span><i className="bi bi-cpu me-1" aria-hidden="true" />Under 0.5% CPU</span>
                 </div>
 
-                <div className="accordion-item bg-transparent">
-                  <h2 className="accordion-header">
-                    <button className="accordion-button collapsed bg-transparent fw-bold" type="button" data-bs-toggle="collapse" data-bs-target="#faq3">
-                      Does the agent monitor activities when there is no active session?
-                    </button>
-                  </h2>
-                  <div id="faq3" className="accordion-collapse collapse" data-bs-parent="#faqAccordion">
-                    <div className="accordion-body text-muted small">
-                      No. When no session is active, the agent remains completely dormant in standby mode without sending telemetry to the server.
-                    </div>
+                <div className="p-3 rounded-3 mt-auto" style={{ background: 'var(--surface-alt)', border: '1px solid var(--border-soft)' }}>
+                  <div className="d-flex justify-content-between align-items-center mb-2">
+                    <span className="fw-semibold" style={{ fontSize: 13 }}><i className="bi bi-key me-1 text-primary" aria-hidden="true" />Manual pairing</span>
+                    {copiedToken && <span className="chip chip-engaged">Token copied</span>}
                   </div>
-                </div>
-
-                <div className="accordion-item bg-transparent">
-                  <h2 className="accordion-header">
-                    <button className="accordion-button collapsed bg-transparent fw-bold" type="button" data-bs-toggle="collapse" data-bs-target="#faq4">
-                      Do I need to re-link my agent after restarting my computer?
-                    </button>
-                  </h2>
-                  <div id="faq4" className="accordion-collapse collapse" data-bs-parent="#faqAccordion">
-                    <div className="accordion-body text-muted small">
-                      No. Once paired, your token is securely stored in <code>~/.mld_agent.properties</code> on your machine and persists across reboots.
-                    </div>
+                  <div className="input-group input-group-sm mb-2">
+                    <input type="text" className="form-control font-mono text-muted" value={token || 'Not logged in'} readOnly aria-label="Your pairing token" />
+                    <button className="btn btn-light border" type="button" onClick={handleCopyToken} disabled={!token}><i className="bi bi-copy me-1" aria-hidden="true" />Copy token</button>
                   </div>
+                  <div className="d-flex gap-2 align-items-start">
+                    <code className="flex-grow-1 p-2 rounded-2 bg-white border text-break" style={{ fontSize: 12 }}>{currentOS.manualLinkCmd}</code>
+                    <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={() => handleCopyCmd(currentOS.manualLinkCmd)} aria-label="Copy command"><i className="bi bi-copy" aria-hidden="true" /></button>
+                  </div>
+                  <div className="text-muted mt-2" style={{ fontSize: 12 }}><i className="bi bi-info-circle me-1" aria-hidden="true" />{currentOS.manualHint}</div>
                 </div>
               </div>
+            </section>
+          </div>
 
-            </div>
+          <div className="col-lg-5">
+            <section className="mld-card h-100 d-flex flex-column">
+              <div className="mld-card-header"><h2>Diagnostics</h2></div>
+              <div className="mld-card-body d-flex flex-column gap-3 flex-grow-1">
+                {[
+                  ['bi-hdd-network', 'Server', <span key="s" className="chip chip-engaged">Online</span>],
+                  ['bi-laptop', 'Agent heartbeat', <span key="h" className={`chip ${isConnected ? 'chip-engaged' : 'chip-focused'}`}>{isConnected ? 'Receiving' : 'Waiting for agent'}</span>],
+                  ['bi-diagram-2', 'Link handler', <span key="p" className="chip chip-neutral font-mono">mld-agent://</span>],
+                  ['bi-display', 'Platform', <span key="o" className="chip chip-neutral">{currentOS.name}</span>],
+                ].map(([icon, label, value]) => (
+                  <div key={label} className="d-flex justify-content-between align-items-center" style={{ fontSize: 14 }}>
+                    <span className="text-muted"><i className={`bi ${icon} me-2 text-primary`} aria-hidden="true" />{label}</span>{value}
+                  </div>
+                ))}
+                <div className="p-3 rounded-3" style={{ background: 'var(--surface-alt)', border: '1px solid var(--border-soft)', fontSize: 13 }}>
+                  <div className="fw-semibold mb-1">{currentOS.trayHelperName}</div>
+                  <div className="text-muted">{currentOS.trayHelperDesc} It stays idle until a session starts and releases the camera as soon as it ends.</div>
+                </div>
+                <button type="button" className="btn btn-outline-primary w-100 mt-auto" onClick={handleVerify} disabled={isChecking}>
+                  {isChecking ? <><span className="spinner-border spinner-border-sm me-2" aria-hidden="true" />Testing connection…</> : <><i className="bi bi-arrow-repeat me-2" aria-hidden="true" />Test connection</>}
+                </button>
+              </div>
+            </section>
           </div>
         </div>
 
+        <section>
+          <h2 className="mb-3" style={{ fontSize: '1.125rem', fontWeight: 700 }}>Set up in three steps</h2>
+          <ol className="row g-3 list-unstyled m-0">
+            {steps.map((step, idx) => (
+              <li className="col-md-4" key={step.title}>
+                <div className="mld-card mld-card-body h-100 d-flex gap-3">
+                  <span className="d-inline-flex align-items-center justify-content-center fw-bold flex-shrink-0" style={{ width: 36, height: 36, borderRadius: '50%', background: 'var(--primary)', color: '#fff' }}>{idx + 1}</span>
+                  <div>
+                    <div className="fw-semibold">{step.title}</div>
+                    <div className="text-muted" style={{ fontSize: 14 }}>{step.desc}</div>
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+
+        <section className="mld-card">
+          <div className="mld-card-header"><h2>Frequently asked questions</h2></div>
+          <div className="mld-card-body d-flex flex-column gap-2">
+            {faqs.map(([q, a]) => (
+              <details key={q} className="p-3 rounded-3" style={{ background: 'var(--surface-alt)', border: '1px solid var(--border-soft)' }}>
+                <summary className="fw-semibold" style={{ cursor: 'pointer' }}>{q}</summary>
+                <div className="text-muted mt-2" style={{ fontSize: 14 }}>{a}</div>
+              </details>
+            ))}
+          </div>
+        </section>
       </main>
     </div>
   );

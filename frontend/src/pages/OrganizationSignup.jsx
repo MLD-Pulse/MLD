@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api';
-
-const GOOGLE_CLIENT_ID = '117803210601-81apks2hhlv1p4og1g5knp85375r69em.apps.googleusercontent.com';
+import AuthLayout, { PasswordInput, PasswordRules, mountGoogleButton } from '../components/AuthLayout';
+import { useFeedback } from '../components/Feedback';
+import { copyText } from '../utils/session';
 
 export default function OrganizationSignup() {
   const [orgName, setOrgName] = useState('');
@@ -13,6 +14,7 @@ export default function OrganizationSignup() {
   const [loading, setLoading] = useState(false);
   const [successCode, setSuccessCode] = useState('');
   const navigate = useNavigate();
+  const { toast } = useFeedback();
   
   const orgNameRef = useRef(orgName);
   orgNameRef.current = orgName;
@@ -55,37 +57,9 @@ export default function OrganizationSignup() {
   };
 
   useEffect(() => {
-    if (successCode) return;
-    const initGoogle = () => {
-      if (window.google?.accounts?.id) {
-        window.google.accounts.id.initialize({
-          client_id: GOOGLE_CLIENT_ID,
-          callback: handleGoogleCallback,
-          auto_select: false
-        });
-        const btnContainer = document.getElementById('googleOrgSignupBtn');
-        if (btnContainer) {
-          btnContainer.innerHTML = '';
-          window.google.accounts.id.renderButton(btnContainer, {
-            theme: 'outline',
-            size: 'large',
-            width: '100%',
-            text: 'signup_with',
-            shape: 'rectangular'
-          });
-        }
-      }
-    };
-
-    initGoogle();
-    const timer = setInterval(() => {
-      if (window.google?.accounts?.id) {
-        initGoogle();
-        clearInterval(timer);
-      }
-    }, 400);
-
-    return () => clearInterval(timer);
+    if (successCode) return undefined;
+    return mountGoogleButton('googleOrgSignupBtn', handleGoogleCallback, 'signup_with');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [successCode]);
 
   const handleSubmit = async (e) => {
@@ -115,85 +89,62 @@ export default function OrganizationSignup() {
     }
   };
 
+  const copyCode = async () => {
+    if (await copyText(successCode)) toast('Workspace code copied', 'success');
+  };
+
   return (
-    <div className="auth-layout">
-        <div className="auth-brand-panel">
-            <div className="auth-glow-orb orb-1"></div>
-            <div className="auth-glow-orb orb-2" style={{background: 'var(--success)'}}></div>
-            
-            <div className="auth-brand-content">
-                <div className="auth-brand-icon">
-                    <i className="bi bi-building"></i>
-                </div>
-                <h1 className="fw-bold display-5 mb-3">Workspace Setup</h1>
-                <p className="auth-tagline">
-                    Create your workspace in seconds. Invite your participants, track engagement metrics instantly, and optimize your sessions across the board.
-                </p>
-            </div>
+    <AuthLayout
+      title="Set up your workspace."
+      tagline="Create a workspace in under a minute, share its code with participants and start measuring engagement in your next meeting."
+    >
+      {successCode ? (
+        <div className="text-center">
+          <div className="text-engaged mb-2"><i className="bi bi-check-circle-fill" style={{ fontSize: '2.75rem' }} aria-hidden="true" /></div>
+          <h2>Workspace created</h2>
+          <p className="lead-text mb-3">Share this code with your participants so they can join.</p>
+          <div className="mld-card mld-card-body d-flex align-items-center justify-content-between gap-2 mb-3">
+            <span className="code-display">{successCode}</span>
+            <button type="button" className="btn btn-light" onClick={copyCode}><i className="bi bi-copy me-1" aria-hidden="true" />Copy</button>
+          </div>
+          <Link to="/" className="btn btn-primary auth-btn">Go to sign in</Link>
         </div>
-
-        <div className="auth-form-panel">
-            <div className="auth-form-card text-center">
-                <h3 className="fw-bold mb-1">Create Workspace</h3>
-                <p className="text-muted mb-4">Register your workspace to get started</p>
-
-                {error && <div className="alert alert-danger text-start small mb-3">{error}</div>}
-
-                {successCode ? (
-                  <div className="alert alert-success text-center rounded-3 mt-4" role="alert">
-                      <div className="mb-2"><i className="bi bi-check-circle-fill fs-2 text-success"></i></div>
-                      <strong>Success!</strong> Your Workspace Code is: <br />
-                      <h3 className="fw-bold mt-2 text-success tracking-widest" style={{letterSpacing: '2px'}}>{successCode}</h3>
-                      <p className="mb-0 small mt-2">Save this code! Your participants need it to join.</p>
-                      <Link to="/" className="btn btn-success w-100 mt-3 fw-semibold">Go to Login</Link>
-                  </div>
-                ) : (
-                  <>
-                    <form className="text-start" onSubmit={handleSubmit}>
-                        <div className="mb-3">
-                            <label htmlFor="orgName" className="form-label fw-semibold text-muted small mb-1">WORKSPACE NAME</label>
-                            <input type="text" className="form-control auth-input" id="orgName" placeholder="Enter workspace name" required
-                                   value={orgName} onChange={e => setOrgName(e.target.value)} />
-                        </div>
-                        <div className="mb-3">
-                            <label htmlFor="managerName" className="form-label fw-semibold text-muted small mb-1">HOST / ORGANIZER NAME</label>
-                            <input type="text" className="form-control auth-input" id="managerName" placeholder="Enter host / organizer name" required
-                                   value={managerName} onChange={e => setManagerName(e.target.value)} />
-                        </div>
-                        <div className="mb-3">
-                            <label htmlFor="orgEmail" className="form-label fw-semibold text-muted small mb-1">HOST EMAIL</label>
-                            <input type="email" className="form-control auth-input" id="orgEmail" placeholder="Enter host email" required
-                                   value={orgEmail} onChange={e => setOrgEmail(e.target.value)} />
-                        </div>
-                        <div className="mb-3">
-                            <label htmlFor="orgPassword" className="form-label fw-semibold text-muted small mb-1">PASSWORD</label>
-                            <input type="password" className="form-control auth-input" id="orgPassword" placeholder="Enter password" required
-                                   value={orgPassword} onChange={e => setOrgPassword(e.target.value)} />
-                        </div>
-                        <button type="submit" className="btn btn-primary w-100 py-2 fw-bold shadow-sm mb-3" disabled={loading}>
-                            <i className="bi bi-building-add me-1"></i> {loading ? 'Registering...' : 'Register Workspace'}
-                        </button>
-                    </form>
-
-                    <div className="d-flex align-items-center my-3">
-                        <hr className="flex-grow-1 text-muted opacity-25" />
-                        <span className="px-2 text-muted extra-small text-uppercase fw-semibold" style={{fontSize: '0.75rem'}}>OR SIGNUP WITH GOOGLE</span>
-                        <hr className="flex-grow-1 text-muted opacity-25" />
-                    </div>
-                    
-                    <div className="d-flex justify-content-center mb-3 mt-2" style={{ minHeight: '44px' }}>
-                        <div id="googleOrgSignupBtn" className="w-100 d-flex justify-content-center"></div>
-                    </div>
-                  </>
-                )}
-                
-                <div className="mt-4 pt-3 border-top">
-                    <Link to="/" className="btn btn-link text-decoration-none w-100 text-muted">
-                        <i className="bi bi-arrow-left me-1"></i> Back to Login
-                    </Link>
-                </div>
+      ) : (
+        <>
+          <h2>Create a workspace</h2>
+          <p className="lead-text">You'll be the host for your team's sessions</p>
+          {error && <div className="alert alert-danger py-2 px-3 mb-3" style={{ fontSize: 14 }} role="alert"><i className="bi bi-exclamation-circle me-2" aria-hidden="true" />{error}</div>}
+          <form className="d-flex flex-column gap-3" onSubmit={handleSubmit}>
+            <div>
+              <label htmlFor="orgName" className="form-label">Workspace name</label>
+              <input type="text" className="form-control auth-input" id="orgName" placeholder="e.g. Acme Product Team" required value={orgName} onChange={e => setOrgName(e.target.value)} />
             </div>
-        </div>
-    </div>
+            <div>
+              <label htmlFor="managerName" className="form-label">Your name</label>
+              <input type="text" className="form-control auth-input" id="managerName" placeholder="Host or organizer name" autoComplete="name" required value={managerName} onChange={e => setManagerName(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="orgEmail" className="form-label">Email</label>
+              <input type="email" className="form-control auth-input" id="orgEmail" placeholder="you@company.com" autoComplete="email" required value={orgEmail} onChange={e => setOrgEmail(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="orgPassword" className="form-label">Password</label>
+              <PasswordInput id="orgPassword" value={orgPassword} onChange={e => setOrgPassword(e.target.value)} placeholder="Create a password" autoComplete="new-password" />
+              <PasswordRules value={orgPassword} />
+            </div>
+            <button type="submit" className="btn btn-primary auth-btn mt-1" disabled={loading}>
+              {loading ? <><span className="spinner-border spinner-border-sm me-2" aria-hidden="true" />Creating workspace…</> : 'Create workspace'}
+            </button>
+          </form>
+          <div className="auth-divider">OR</div>
+          <p className="text-muted text-center mb-2" style={{ fontSize: 13 }}>Fill in the workspace name first, then continue with Google.</p>
+          <div id="googleOrgSignupBtn" className="d-flex justify-content-center" style={{ minHeight: 44 }}></div>
+        </>
+      )}
+      <div className="auth-alt text-center">
+        <span className="text-muted" style={{ fontSize: 14 }}>Already have an account? </span>
+        <Link to="/" className="fw-semibold text-decoration-none" style={{ fontSize: 14 }}>Sign in</Link>
+      </div>
+    </AuthLayout>
   );
 }
