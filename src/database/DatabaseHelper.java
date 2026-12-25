@@ -1356,6 +1356,8 @@ public class DatabaseHelper {
     }
 
     private static final Map<String, PasswordResetOtp> resetOtpsByEmail = new ConcurrentHashMap<>();
+    private static final long RESET_CODE_TTL_MS = 10 * 60 * 1000L;
+    private static final long RESET_CODE_COOLDOWN_MS = 60 * 1000L;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     public static class ForgotPasswordResult {
@@ -1416,20 +1418,37 @@ public class DatabaseHelper {
             return new ForgotPasswordResult(false, "No registered account found with this email address.", null);
         }
 
-        int code = 100000 + SECURE_RANDOM.nextInt(900000);
-        String otp = String.valueOf(code);
-        long expiresAt = System.currentTimeMillis() + (10 * 60 * 1000); // 10 minutes
-        resetOtpsByEmail.put(safeEmail, new PasswordResetOtp(safeEmail, otp, expiresAt));
-        // SECURITY: the code must never go back to whoever made the request, or anyone who
-        // knows an email address could reset that account. No email delivery is wired up
-        // yet, so the code is only written to the server log for an operator to relay.
-        // MLD_DEV_SHOW_OTP=true restores the on-screen code for local testing only.
-        System.out.println("[MLD-AUTH] Generated password reset code for " + safeEmail + ": " + otp);
-        boolean devShowOtp = "true".equalsIgnoreCase(System.getenv("MLD_DEV_SHOW_OTP"));
+        // One code per minute per address: stops inbox flooding and burning the daily email quota.
+        // compute() is atomic, so simultaneous requests cannot both get through.
+        String otp = String.valueOf(100000 + SECURE_RANDOM.nextInt(900000));
+        long now = System.currentTimeMillis();
+        PasswordResetOtp fresh = new PasswordResetOtp(safeEmail, otp, now + RESET_CODE_TTL_MS);
+        PasswordResetOtp stored = resetOtpsByEmail.compute(safeEmail, (k, old) ->
+                old != null && now - (old.expiresAt - RESET_CODE_TTL_MS) < RESET_CODE_COOLDOWN_MS ? old : fresh);
+        if (stored != fresh) {
+            return new ForgotPasswordResult(false,
+                    "A code was requested less than a minute ago. Please wait a minute and try again.", null);
+        }
 
+        // SECURITY: the code must never go back to whoever made the request, or anyone who
+        // knows an email address could reset that account.
+        // MLD_DEV_SHOW_OTP=true restores the on-screen code for local testing only.
+        String devOtp = "true".equalsIgnoreCase(System.getenv("MLD_DEV_SHOW_OTP")) ? otp : null;
+
+        if (service.EmailSender.isConfigured()) {
+            if (service.EmailSender.sendPasswordResetCode(safeEmail, otp)) {
+                return new ForgotPasswordResult(true,
+                        "We emailed you a 6-digit code. It expires in 10 minutes. Check your spam folder if you don't see it.",
+                        devOtp);
+            }
+            resetOtpsByEmail.remove(safeEmail, fresh); // let the user retry straight away
+            return new ForgotPasswordResult(false, "We could not send the email. Please try again in a few minutes.", null);
+        }
+
+        // Email is not set up: an operator can relay the code from the server log.
+        System.out.println("[MLD-AUTH] RESEND_API_KEY not set. Password reset code for " + safeEmail + ": " + otp);
         return new ForgotPasswordResult(true,
-                "A 6-digit verification code has been issued. It expires in 10 minutes. Contact your administrator if you did not receive it.",
-                devShowOtp ? otp : null);
+                "A 6-digit code has been issued. It expires in 10 minutes. Contact your administrator to get it.", devOtp);
     }
 
     public static ResetPasswordResult resetPasswordWithOtp(String email, String otp, String newPassword) {
@@ -1456,7 +1475,7 @@ public class DatabaseHelper {
 
         record.attempts++;
         if (record.attempts > 5) {
-            resetOtpsByEmail.remove(safeEmail);
+            // Kept (not removed) so the one-minute cooldown still applies to the next request.
             return new ResetPasswordResult(false, "Too many failed attempts. Please request a new code.");
         }
 

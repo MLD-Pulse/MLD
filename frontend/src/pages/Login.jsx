@@ -20,7 +20,7 @@ export default function Login() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotError, setForgotError] = useState('');
-  const [, setForgotSuccess] = useState('');
+  const [forgotSuccess, setForgotSuccess] = useState('');
   const [devOtpHint, setDevOtpHint] = useState('');
 
   useEffect(() => {
@@ -231,13 +231,13 @@ export default function Login() {
 
         {forgotStep === 1 && (
           <form onSubmit={handleRequestResetOtp} className="d-flex flex-column gap-3">
-            <p className="text-muted m-0" style={{ fontSize: 14 }}>Enter your account email and we will generate a 6-digit code to reset your password.</p>
+            <p className="text-muted m-0" style={{ fontSize: 14 }}>Enter your account email and we&apos;ll send you a 6-digit code to reset your password.</p>
             <div>
               <label className="form-label" htmlFor="forgotEmail">Email</label>
               <input id="forgotEmail" type="email" className="form-control auth-input" placeholder="you@company.com" required value={forgotEmail} onChange={e => setForgotEmail(e.target.value)} />
             </div>
             <button type="submit" className="btn btn-primary auth-btn" disabled={forgotLoading}>
-              {forgotLoading ? <><span className="spinner-border spinner-border-sm me-2" aria-hidden="true" />Generating code…</> : 'Send verification code'}
+              {forgotLoading ? <><span className="spinner-border spinner-border-sm me-2" aria-hidden="true" />Sending code…</> : 'Send verification code'}
             </button>
           </form>
         )}
@@ -248,6 +248,7 @@ export default function Login() {
               <span className="text-muted">Code for <b className="text-body">{forgotEmail}</b></span>
               <button type="button" className="btn btn-link p-0 text-decoration-none" style={{ fontSize: 13 }} onClick={() => setForgotStep(1)}>Change email</button>
             </div>
+            {forgotSuccess && <p className="text-muted m-0" style={{ fontSize: 14 }} role="status">{forgotSuccess}</p>}
             {devOtpHint && (
               <div className="info-note justify-content-between align-items-center">
                 <span>Verification code: <b className="font-mono">{devOtpHint}</b></span>
