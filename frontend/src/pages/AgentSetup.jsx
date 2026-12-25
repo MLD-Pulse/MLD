@@ -156,7 +156,7 @@ export default function AgentSetup() {
       icon: 'bi-apple text-dark',
       badge: 'macOS 11+ (.dmg Disk Image)',
       filename: 'MLD-Agent.dmg',
-      downloadUrl: '/MLD-Agent.dmg',
+      downloadUrl: null, // no macOS build yet: MLD-Agent.dmg must be built on a Mac (mld-agent-macos/build.sh)
       fileExt: '.dmg',
       trayHelperName: 'macOS Top Menu Bar',
       trayHelperDesc: 'Once opened, look for "● MLD" in your top menu bar next to the Wi-Fi icon.',
@@ -252,9 +252,15 @@ export default function AgentSetup() {
                   </div>
                 </div>
                 <div className="d-flex flex-wrap gap-2">
-                  <a href={currentOS.downloadUrl} download={currentOS.filename} className="btn btn-primary btn-lg px-4" style={{ fontSize: 15 }}>
-                    <i className="bi bi-download me-2" aria-hidden="true" />Download {currentOS.fileExt}
-                  </a>
+                  {currentOS.downloadUrl ? (
+                    <a href={currentOS.downloadUrl} download={currentOS.filename} className="btn btn-primary btn-lg px-4" style={{ fontSize: 15 }}>
+                      <i className="bi bi-download me-2" aria-hidden="true" />Download {currentOS.fileExt}
+                    </a>
+                  ) : (
+                    <button type="button" className="btn btn-primary btn-lg px-4" style={{ fontSize: 15 }} disabled>
+                      <i className="bi bi-hourglass-split me-2" aria-hidden="true" />{currentOS.name} version coming soon
+                    </button>
+                  )}
                   {currentOS.debUrl && (
                     <a href={currentOS.debUrl} download="mld-agent.deb" className="btn btn-light btn-lg px-3" style={{ fontSize: 15 }}><i className="bi bi-box-seam me-2" aria-hidden="true" />.deb package</a>
                   )}
