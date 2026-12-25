@@ -76,6 +76,10 @@ public class Main {
         
         java.util.Set<String> savedUuids = new java.util.HashSet<>();
         java.util.Set<Integer> savedUserIds = new java.util.HashSet<>();
+        // One person's tracker can be registered under several tokens (web tab + desktop
+        // agent). Save one report per tracker / per user, not one per token.
+        java.util.Set<AttentionAnalyzer> savedAnalyzers = java.util.Collections
+                .newSetFromMap(new java.util.IdentityHashMap<>());
 
         for (Map.Entry<String, AttentionAnalyzer> entry : analyzers.entrySet()) {
             String clientUuid = entry.getKey();
@@ -91,9 +95,16 @@ public class Main {
                 }
             }
             if (clientOrgId == orgId) {
+                AttentionAnalyzer clientAnalyzer = entry.getValue();
+                int clientUid = DatabaseHelper.getUserIdFromToken(clientUuid);
+                if (savedAnalyzers.contains(clientAnalyzer) || (clientUid > 0 && savedUserIds.contains(clientUid))) {
+                    savedUuids.add(clientUuid.toLowerCase());
+                    analyzers.remove(clientUuid);
+                    continue; // this person's report is already saved
+                }
+                savedAnalyzers.add(clientAnalyzer);
                 try {
-                    AttentionAnalyzer clientAnalyzer = entry.getValue();
-                    
+
                     int totalCnt = clientAnalyzer.getTotalCount();
                     int focusedCnt = clientAnalyzer.getFocusedCount();
                     double finalScore = totalCnt > 0 ? ((double) focusedCnt / totalCnt) : 1.0;
@@ -183,7 +194,7 @@ public class Main {
             ApiServer apiServer = new ApiServer();
             apiServer.startServer();
         } catch (IOException e) {
-            System.err.println("Fatal Error: Could not start API server on port 3000.");
+            System.err.println("Fatal Error: Could not start API server on port " + api.ApiServer.DEFAULT_PORT + " (set the PORT env var to use another port).");
             e.printStackTrace();
         }
     }

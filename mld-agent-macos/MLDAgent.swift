@@ -5,7 +5,7 @@ import Vision
 
 // MARK: - Configuration Manager
 class AgentConfiguration {
-    var serverUrl: String = "https://mld-server.onrender.com"
+    var serverUrl: String = "https://mldpulse.com"
     var uuid: String = ""
     var cpatEnabled: Bool = false
     

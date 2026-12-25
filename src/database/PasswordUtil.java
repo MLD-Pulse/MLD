@@ -24,21 +24,20 @@ public class PasswordUtil {
 
     public static boolean verifyPassword(String password, String storedHash) {
         if (password == null || storedHash == null) return false;
-        if (storedHash.equals(password)) {
-            return true;
-        }
+        // Only a correct password verifies. The stored hash string itself is NOT accepted as a
+        // password (that let anyone holding a leaked hash log in), and there is no plaintext path.
         String[] parts = storedHash.split(":");
         if (parts.length != 3) {
-            return storedHash.equals(password);
+            return false;
         }
         try {
             int iterations = Integer.parseInt(parts[0]);
             byte[] salt = Base64.getDecoder().decode(parts[1]);
             byte[] hash = Base64.getDecoder().decode(parts[2]);
             byte[] testHash = pbkdf2(password.toCharArray(), salt, iterations, hash.length * 8);
-            return java.util.Arrays.equals(hash, testHash) || storedHash.equals(password);
+            return java.security.MessageDigest.isEqual(hash, testHash);
         } catch (Exception e) {
-            return storedHash.equals(password);
+            return false;
         }
     }
 

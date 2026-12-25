@@ -225,6 +225,14 @@ public class DatabaseHelper {
                 + " FOREIGN KEY(user_id) REFERENCES users(user_id)"
                 + ");";
 
+        String createNotificationsTable = "CREATE TABLE IF NOT EXISTS notifications ("
+                + " notification_id SERIAL PRIMARY KEY,"
+                + " user_id INTEGER,"
+                + " message TEXT,"
+                + " created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                + " FOREIGN KEY(user_id) REFERENCES users(user_id)"
+                + ");";
+
         try (Statement stmt = conn.createStatement()) {
             stmt.execute(createOrganizationsTable);
             stmt.execute(createUsersTable);
@@ -232,6 +240,7 @@ public class DatabaseHelper {
             stmt.execute(createSessionsTable);
             stmt.execute(createEngagementLogsTable);
             stmt.execute(createSessionInvitesTable);
+            stmt.execute(createNotificationsTable);
             // Add last_heartbeat column if it doesn't exist (safe migration)
             stmt.execute("ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_heartbeat TIMESTAMP;");
             System.out.println("[Database] PostgreSQL tables initialized and ready for user registration.");
@@ -337,8 +346,20 @@ public class DatabaseHelper {
         return -1;
     }
 
+    private static boolean isDatabaseConfigured() {
+        String url = System.getenv("DATABASE_URL");
+        return (url != null && !url.trim().isEmpty()) || System.getenv("DB_HOST") != null;
+    }
+
     private static void seedDefaultAccounts() {
         Connection conn = connect();
+
+        if (conn == null && isDatabaseConfigured()) {
+            // A database is configured but unreachable (outage or bad DATABASE_URL). This is a
+            // real deployment, so the publicly known demo logins must not become valid on it.
+            System.err.println("[Database] Configured database is unreachable - demo accounts NOT created. Check DATABASE_URL.");
+            return;
+        }
 
         if (conn == null) {
             // No real database reachable: this process IS the database for
@@ -349,10 +370,17 @@ public class DatabaseHelper {
             orgsByCode.putIfAbsent("ORG1000", demoOrg);
             orgsById.putIfAbsent(1, demoOrg);
 
-            usersByEmail.putIfAbsent("admin@mld.com", new UserRecord(1, "Manager User", "admin@mld.com",
-                    PasswordUtil.hashPassword("admin123"), "ADMIN", 1));
-            usersByEmail.putIfAbsent("employee@mld.com", new UserRecord(2, "Employee User", "employee@mld.com",
-                    PasswordUtil.hashPassword("emp123"), "EMPLOYEE", 1));
+            UserRecord demoAdmin = new UserRecord(1, "Manager User", "admin@mld.com",
+                    PasswordUtil.hashPassword("admin123"), "ADMIN", 1);
+            UserRecord demoEmp = new UserRecord(2, "Employee User", "employee@mld.com",
+                    PasswordUtil.hashPassword("emp123"), "EMPLOYEE", 1);
+            usersByEmail.putIfAbsent(demoAdmin.email, demoAdmin);
+            usersByEmail.putIfAbsent(demoEmp.email, demoEmp);
+            usersById.putIfAbsent(demoAdmin.userId, demoAdmin);
+            usersById.putIfAbsent(demoEmp.userId, demoEmp);
+            // New in-memory orgs/users must not reuse the demo IDs.
+            nextOrgId = Math.max(nextOrgId, 2);
+            nextUserId = Math.max(nextUserId, 3);
             System.out.println("[Database] No DATABASE_URL reachable - seeded demo accounts into the in-memory store.");
             return;
         }
@@ -538,12 +566,61 @@ public class DatabaseHelper {
         }
     }
 
+    /** Emails are stored and compared lower-cased and trimmed, so case variants cannot create duplicate accounts. */
+    public static String normalizeEmail(String email) {
+        return email == null ? "" : email.trim().toLowerCase();
+    }
+
+    private static boolean emailExists(Connection conn, String normalizedEmail) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM users WHERE LOWER(TRIM(email)) = ?")) {
+            ps.setString(1, normalizedEmail);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    private static boolean emailExistsInMemory(String normalizedEmail) {
+        for (UserRecord u : usersByEmail.values()) {
+            if (u.email != null && normalizeEmail(u.email).equals(normalizedEmail))
+                return true;
+        }
+        return false;
+    }
+
+    /** Picks an org code not already used in the database (or in memory when there is no database). */
+    private static String generateUniqueOrgCode(Connection conn) throws SQLException {
+        for (int attempt = 0; attempt < 50; attempt++) {
+            String code = "ORG" + (1000 + SECURE_RANDOM.nextInt(9000));
+            if (conn == null) {
+                if (!orgsByCode.containsKey(code))
+                    return code;
+                continue;
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM organizations WHERE UPPER(org_code) = ?")) {
+                ps.setString(1, code);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next())
+                        return code;
+                }
+            }
+        }
+        throw new SQLException("Could not allocate a unique organization code.");
+    }
+
+    private static void rollbackQuietly(Connection conn) {
+        try {
+            conn.rollback();
+        } catch (Exception ignored) {
+        }
+    }
+
     public static OrgSignupResult signupOrg(String orgName, String managerName, String email, String password) {
-        String orgCode = "ORG" + (1000 + new java.security.SecureRandom().nextInt(9000));
         if (orgName == null || orgName.trim().isEmpty() || managerName == null || managerName.trim().isEmpty()
                 || email == null || email.trim().isEmpty() || password == null || password.trim().isEmpty()) {
             return new OrgSignupResult(false, null, "All fields are required.");
         }
+        email = normalizeEmail(email);
         if (password.length() < 6) {
             return new OrgSignupResult(false, null, "Password must be at least 6 characters.");
         }
@@ -553,41 +630,44 @@ public class DatabaseHelper {
 
         Connection conn = connect();
         if (conn != null) {
+            // A real database is in use: never fall back to memory here, or the account
+            // would appear to succeed and then vanish on restart.
             try {
-                String checkSql = "SELECT u.user_id, o.org_code FROM users u LEFT JOIN organizations o ON u.org_id = o.org_id WHERE u.email = ?";
-                try (PreparedStatement checkStmt = conn.prepareStatement(checkSql)) {
-                    checkStmt.setString(1, email);
-                    ResultSet rs = checkStmt.executeQuery();
-                    if (rs.next()) {
-                        conn.close();
-                        return new OrgSignupResult(false, null,
-                                "Email address is already registered. Please login or use a different email.");
-                    }
+                conn.setAutoCommit(false);
+                if (emailExists(conn, email)) {
+                    return new OrgSignupResult(false, null,
+                            "Email address is already registered. Please login or use a different email.");
                 }
-
-                String insertOrg = "INSERT INTO organizations(org_name, org_code) VALUES (?, ?)";
-                try (PreparedStatement pstmt = conn.prepareStatement(insertOrg,
+                String orgCode = generateUniqueOrgCode(conn);
+                int orgId;
+                try (PreparedStatement pstmt = conn.prepareStatement(
+                        "INSERT INTO organizations(org_name, org_code) VALUES (?, ?)",
                         java.sql.Statement.RETURN_GENERATED_KEYS)) {
                     pstmt.setString(1, orgName);
                     pstmt.setString(2, orgCode);
                     pstmt.executeUpdate();
-                    ResultSet generatedKeys = pstmt.getGeneratedKeys();
-                    if (generatedKeys.next()) {
-                        int orgId = generatedKeys.getInt(1);
-                        String insertSql = "INSERT INTO users(name, email, password, role, org_id) VALUES (?, ?, ?, ?, ?)";
-                        try (PreparedStatement pstmtUser = conn.prepareStatement(insertSql)) {
-                            pstmtUser.setString(1, managerName);
-                            pstmtUser.setString(2, email);
-                            pstmtUser.setString(3, PasswordUtil.hashPassword(password));
-                            pstmtUser.setString(4, "ADMIN");
-                            pstmtUser.setInt(5, orgId);
-                            pstmtUser.executeUpdate();
-                        }
+                    try (ResultSet generatedKeys = pstmt.getGeneratedKeys()) {
+                        if (!generatedKeys.next())
+                            throw new SQLException("Organization insert returned no id.");
+                        orgId = generatedKeys.getInt(1);
                     }
                 }
-                conn.close();
+                try (PreparedStatement pstmtUser = conn.prepareStatement(
+                        "INSERT INTO users(name, email, password, role, org_id) VALUES (?, ?, ?, ?, ?)")) {
+                    pstmtUser.setString(1, managerName);
+                    pstmtUser.setString(2, email);
+                    pstmtUser.setString(3, PasswordUtil.hashPassword(password));
+                    pstmtUser.setString(4, "ADMIN");
+                    pstmtUser.setInt(5, orgId);
+                    pstmtUser.executeUpdate();
+                }
+                conn.commit();
                 return new OrgSignupResult(true, orgCode, "Organization registered successfully.");
             } catch (Exception e) {
+                rollbackQuietly(conn);
+                System.err.println("[Signup Org Error] " + e.getMessage());
+                return new OrgSignupResult(false, null, "Registration failed due to a server error. Please try again.");
+            } finally {
                 try {
                     conn.close();
                 } catch (Exception ignored) {
@@ -595,10 +675,16 @@ public class DatabaseHelper {
             }
         }
 
-        // Fallback Org Signup
-        if (usersByEmail.containsKey(email)) {
+        // In-memory mode (no database configured or reachable)
+        if (emailExistsInMemory(email)) {
             return new OrgSignupResult(false, null,
                     "Email address is already registered. Please login or use a different email.");
+        }
+        String orgCode;
+        try {
+            orgCode = generateUniqueOrgCode(null);
+        } catch (SQLException e) {
+            return new OrgSignupResult(false, null, "Registration failed. Please try again.");
         }
 
         OrgRecord newOrg = new OrgRecord(nextOrgId++, orgName, orgCode);
@@ -634,43 +720,40 @@ public class DatabaseHelper {
         if (!email.contains("@")) {
             return new EmpSignupResult(false, "Invalid email address format.");
         }
+        email = normalizeEmail(email);
+        orgCode = orgCode.trim().toUpperCase();
 
         Connection conn = connect();
         if (conn != null) {
+            // Real database in use: report errors instead of silently creating an in-memory account.
             try {
-                String selectOrg = "SELECT org_id FROM organizations WHERE org_code = ?";
-                try (PreparedStatement pstmtOrg = conn.prepareStatement(selectOrg)) {
+                int orgId;
+                try (PreparedStatement pstmtOrg = conn.prepareStatement(
+                        "SELECT org_id FROM organizations WHERE UPPER(TRIM(org_code)) = ?")) {
                     pstmtOrg.setString(1, orgCode);
-                    ResultSet rsOrg = pstmtOrg.executeQuery();
-                    if (rsOrg.next()) {
-                        int orgId = rsOrg.getInt("org_id");
-                        String checkSql = "SELECT user_id FROM users WHERE email = ?";
-                        try (PreparedStatement checkStmt = conn.prepareStatement(checkSql)) {
-                            checkStmt.setString(1, email);
-                            ResultSet rsCheck = checkStmt.executeQuery();
-                            if (rsCheck.next()) {
-                                conn.close();
-                                return new EmpSignupResult(false,
-                                        "Account already exists with this email! Please log in.");
-                            }
-                        }
-                        String insertSql = "INSERT INTO users(name, email, password, role, org_id) VALUES (?, ?, ?, ?, ?)";
-                        try (PreparedStatement pstmtUser = conn.prepareStatement(insertSql)) {
-                            pstmtUser.setString(1, name);
-                            pstmtUser.setString(2, email);
-                            pstmtUser.setString(3, PasswordUtil.hashPassword(password));
-                            pstmtUser.setString(4, "EMPLOYEE");
-                            pstmtUser.setInt(5, orgId);
-                            pstmtUser.executeUpdate();
-                        }
-                        conn.close();
-                        return new EmpSignupResult(true, "Employee registered successfully.");
-                    } else {
-                        conn.close();
-                        return new EmpSignupResult(false, "Invalid Organization Code.");
+                    try (ResultSet rsOrg = pstmtOrg.executeQuery()) {
+                        if (!rsOrg.next())
+                            return new EmpSignupResult(false, "Invalid Organization Code.");
+                        orgId = rsOrg.getInt("org_id");
                     }
                 }
+                if (emailExists(conn, email)) {
+                    return new EmpSignupResult(false, "Account already exists with this email! Please log in.");
+                }
+                try (PreparedStatement pstmtUser = conn.prepareStatement(
+                        "INSERT INTO users(name, email, password, role, org_id) VALUES (?, ?, ?, ?, ?)")) {
+                    pstmtUser.setString(1, name);
+                    pstmtUser.setString(2, email);
+                    pstmtUser.setString(3, PasswordUtil.hashPassword(password));
+                    pstmtUser.setString(4, "EMPLOYEE");
+                    pstmtUser.setInt(5, orgId);
+                    pstmtUser.executeUpdate();
+                }
+                return new EmpSignupResult(true, "Employee registered successfully.");
             } catch (Exception e) {
+                System.err.println("[Signup Emp Error] " + e.getMessage());
+                return new EmpSignupResult(false, "Registration failed due to a server error. Please try again.");
+            } finally {
                 try {
                     conn.close();
                 } catch (Exception ignored) {
@@ -678,13 +761,13 @@ public class DatabaseHelper {
             }
         }
 
-        // Fallback Emp Signup
+        // In-memory mode (no database configured or reachable)
         OrgRecord org = orgsByCode.get(orgCode);
         if (org == null) {
             return new EmpSignupResult(false, "Invalid Organization Code.");
         }
 
-        if (usersByEmail.containsKey(email)) {
+        if (emailExistsInMemory(email)) {
             return new EmpSignupResult(false, "Account already exists with this email! Please log in.");
         }
 
@@ -708,13 +791,18 @@ public class DatabaseHelper {
     private static final Map<String, Integer> activeSessionsOrgMap = new ConcurrentHashMap<>();
 
     public static String createSession(String token) {
-        String sessionCode;
-        java.security.SecureRandom random = new java.security.SecureRandom();
-        while (true) {
-            sessionCode = "MLD" + (100 + random.nextInt(900));
-            if (!sessionCodeExists(sessionCode)) {
+        // Codes are never reused (sessions.session_code is UNIQUE and old sessions are kept),
+        // so use a large space and a bounded number of attempts instead of looping forever.
+        String sessionCode = null;
+        for (int attempt = 0; attempt < 50; attempt++) {
+            String candidate = "MLD" + (100000 + SECURE_RANDOM.nextInt(900000));
+            if (!sessionCodeExists(candidate)) {
+                sessionCode = candidate;
                 break;
             }
+        }
+        if (sessionCode == null) {
+            throw new IllegalStateException("Could not allocate a unique meeting code.");
         }
         activeSessions.put(sessionCode.toUpperCase(), sessionCode);
 
@@ -1130,69 +1218,85 @@ public class DatabaseHelper {
             try {
                 conn.setAutoCommit(false);
 
-                // 1. Delete notifications for this user
-                try (PreparedStatement psNotif = conn.prepareStatement("DELETE FROM notifications WHERE user_id = ?")) {
-                    psNotif.setInt(1, empId);
-                    psNotif.executeUpdate();
-                } catch (Exception ignore) {}
+                // Authorize FIRST: the target must be an employee of the caller's organization.
+                // Nothing may be deleted for users outside the caller's org.
+                try (PreparedStatement chk = conn.prepareStatement(
+                        "SELECT 1 FROM users WHERE user_id = ? AND org_id = ? AND role = 'EMPLOYEE'")) {
+                    chk.setInt(1, empId);
+                    chk.setInt(2, orgId);
+                    try (ResultSet rs = chk.executeQuery()) {
+                        if (!rs.next()) {
+                            rollbackQuietly(conn);
+                            return false;
+                        }
+                    }
+                }
 
-                // 2. Delete session invites for this user
-                try (PreparedStatement psInv = conn.prepareStatement("DELETE FROM session_invites WHERE user_id = ?")) {
-                    psInv.setInt(1, empId);
-                    psInv.executeUpdate();
-                } catch (Exception ignore) {}
+                String[] deletes = {
+                        "DELETE FROM notifications WHERE user_id = ?",
+                        "DELETE FROM session_invites WHERE user_id = ?",
+                        "DELETE FROM engagement_logs WHERE LOWER(device_uuid) IN (SELECT LOWER(device_uuid) FROM devices WHERE user_id = ?)",
+                        "DELETE FROM devices WHERE user_id = ?"
+                };
+                for (String sql : deletes) {
+                    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                        ps.setInt(1, empId);
+                        ps.executeUpdate();
+                    }
+                }
 
-                // 3. Delete engagement logs for devices owned by this user
-                try (PreparedStatement psLogs = conn.prepareStatement(
-                        "DELETE FROM engagement_logs WHERE LOWER(device_uuid) IN (SELECT LOWER(device_uuid) FROM devices WHERE user_id = ?)")) {
-                    psLogs.setInt(1, empId);
-                    psLogs.executeUpdate();
-                } catch (Exception ignore) {}
-
-                // 4. Delete devices owned by this user
-                try (PreparedStatement psDev = conn.prepareStatement("DELETE FROM devices WHERE user_id = ?")) {
-                    psDev.setInt(1, empId);
-                    psDev.executeUpdate();
-                } catch (Exception ignore) {}
-
-                // 5. Delete user record
-                int rows = 0;
-                try (PreparedStatement ps = conn.prepareStatement("DELETE FROM users WHERE user_id = ? AND org_id = ? AND role = 'EMPLOYEE'")) {
+                int rows;
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "DELETE FROM users WHERE user_id = ? AND org_id = ? AND role = 'EMPLOYEE'")) {
                     ps.setInt(1, empId);
                     ps.setInt(2, orgId);
                     rows = ps.executeUpdate();
                 }
 
                 conn.commit();
-                conn.close();
-
-                // Clean up in-memory caches as well
-                UserRecord emp = usersById.remove(empId);
-                if (emp != null) usersByEmail.remove(emp.email);
-                devicesToUserId.entrySet().removeIf(e -> e.getValue().equals(empId));
-                pendingInvites.remove(empId);
-
+                forgetUser(empId);
                 return rows > 0;
             } catch (Exception e) {
+                rollbackQuietly(conn);
+                System.err.println("[Remove Employee Error] " + e.getMessage());
+                return false;
+            } finally {
                 try {
-                    conn.rollback();
                     conn.close();
                 } catch (Exception ignore) {
                 }
-                e.printStackTrace();
             }
         }
 
-        // Fallback
+        // In-memory mode
         UserRecord emp = usersById.get(empId);
         if (emp != null && emp.orgId == orgId && "EMPLOYEE".equals(emp.role)) {
-            usersById.remove(empId);
-            usersByEmail.remove(emp.email);
-            devicesToUserId.entrySet().removeIf(e -> e.getValue().equals(empId));
-            pendingInvites.remove(empId);
+            forgetUser(empId);
             return true;
         }
         return false;
+    }
+
+    /**
+     * Drops a deleted user from every in-memory store, including all three token caches,
+     * so tokens issued to that user stop authenticating immediately (not only after a restart).
+     */
+    private static void forgetUser(int userId) {
+        UserRecord emp = usersById.remove(userId);
+        if (emp != null && emp.email != null)
+            usersByEmail.remove(emp.email);
+        usersByEmail.values().removeIf(u -> u.userId == userId);
+        java.util.Set<String> tokens = new java.util.HashSet<>();
+        for (Map.Entry<String, Integer> e : devicesToUserId.entrySet()) {
+            if (e.getValue() == userId)
+                tokens.add(e.getKey());
+        }
+        for (String t : tokens) {
+            devicesToUserId.remove(t);
+            devicesToOrgId.remove(t);
+            devicesToRole.remove(t);
+        }
+        pendingInvites.remove(userId);
     }
 
     public static String getManagerProfile(String token) {
@@ -1316,9 +1420,16 @@ public class DatabaseHelper {
         String otp = String.valueOf(code);
         long expiresAt = System.currentTimeMillis() + (10 * 60 * 1000); // 10 minutes
         resetOtpsByEmail.put(safeEmail, new PasswordResetOtp(safeEmail, otp, expiresAt));
+        // SECURITY: the code must never go back to whoever made the request, or anyone who
+        // knows an email address could reset that account. No email delivery is wired up
+        // yet, so the code is only written to the server log for an operator to relay.
+        // MLD_DEV_SHOW_OTP=true restores the on-screen code for local testing only.
         System.out.println("[MLD-AUTH] Generated password reset code for " + safeEmail + ": " + otp);
+        boolean devShowOtp = "true".equalsIgnoreCase(System.getenv("MLD_DEV_SHOW_OTP"));
 
-        return new ForgotPasswordResult(true, "A 6-digit verification code has been sent. It expires in 10 minutes.", otp);
+        return new ForgotPasswordResult(true,
+                "A 6-digit verification code has been issued. It expires in 10 minutes. Contact your administrator if you did not receive it.",
+                devShowOtp ? otp : null);
     }
 
     public static ResetPasswordResult resetPasswordWithOtp(String email, String otp, String newPassword) {
@@ -1667,18 +1778,15 @@ public class DatabaseHelper {
     }
 
     public static String signupOrgWithGoogle(String email, String name, String orgName) {
-        String orgCode = "ORG" + (1000 + new java.security.SecureRandom().nextInt(9000));
+        email = normalizeEmail(email);
         Connection conn = connect();
         if (conn != null) {
             try {
-                String checkSql = "SELECT u.user_id FROM users u WHERE u.email = ?";
-                PreparedStatement checkStmt = conn.prepareStatement(checkSql);
-                checkStmt.setString(1, email);
-                ResultSet rs = checkStmt.executeQuery();
-                if (rs.next()) {
-                    conn.close();
+                conn.setAutoCommit(false);
+                if (emailExists(conn, email)) {
                     return "{\"success\": false, \"message\": \"Email address is already registered. Please sign in or use a different email.\"}";
                 }
+                String orgCode = generateUniqueOrgCode(conn);
                 String insertOrg = "INSERT INTO organizations(org_name, org_code) VALUES (?, ?)";
                 PreparedStatement pstmt = conn.prepareStatement(insertOrg, java.sql.Statement.RETURN_GENERATED_KEYS);
                 pstmt.setString(1, orgName);
@@ -1699,26 +1807,30 @@ public class DatabaseHelper {
                     int newUid = -1;
                     if (uKeys.next()) newUid = uKeys.getInt(1);
 
+                    if (newUid == -1)
+                        throw new SQLException("User insert returned no id.");
+
                     String uuid = UUID.randomUUID().toString();
-                    if (newUid != -1) {
-                        try {
-                            String insertDevice = "INSERT INTO devices(device_uuid, user_id) VALUES (?, ?)";
-                            PreparedStatement dStmt = conn.prepareStatement(insertDevice);
-                            dStmt.setString(1, uuid);
-                            dStmt.setInt(2, newUid);
-                            dStmt.executeUpdate();
-                        } catch (Exception devErr) {}
-                        devicesToUserId.put(uuid, newUid);
-                        devicesToOrgId.put(uuid, orgId);
-                        devicesToRole.put(uuid, "ADMIN");
+                    try (PreparedStatement dStmt = conn.prepareStatement(
+                            "INSERT INTO devices(device_uuid, user_id) VALUES (?, ?)")) {
+                        dStmt.setString(1, uuid);
+                        dStmt.setInt(2, newUid);
+                        dStmt.executeUpdate();
                     }
-                    conn.close();
+                    conn.commit();
+                    devicesToUserId.put(uuid, newUid);
+                    devicesToOrgId.put(uuid, orgId);
+                    devicesToRole.put(uuid, "ADMIN");
                     return "{\"success\": true, \"token\": \"" + uuid + "\", \"role\": \"ADMIN\", \"name\": \""
                             + escapeJson(name) + "\", \"orgCode\": \"" + orgCode + "\", \"orgName\": \"" + escapeJson(orgName) + "\"}";
                 }
-                conn.close();
+                rollbackQuietly(conn);
                 return "{\"success\": false, \"message\": \"Failed to create workspace database entry.\"}";
             } catch (Exception e) {
+                rollbackQuietly(conn);
+                System.err.println("[Google Org Signup Error] " + e.getMessage());
+                return "{\"success\": false, \"message\": \"Registration failed due to a server error. Please try again.\"}";
+            } finally {
                 try {
                     conn.close();
                 } catch (Exception ignored) {
@@ -1726,11 +1838,15 @@ public class DatabaseHelper {
             }
         }
 
-        // Fallback Org Signup
-        for (UserRecord u : usersByEmail.values()) {
-            if (u.email != null && u.email.equalsIgnoreCase(email)) {
-                return "{\"success\": false, \"message\": \"Email address is already registered. Please sign in or use a different email.\"}";
-            }
+        // In-memory mode
+        if (emailExistsInMemory(email)) {
+            return "{\"success\": false, \"message\": \"Email address is already registered. Please sign in or use a different email.\"}";
+        }
+        String orgCode;
+        try {
+            orgCode = generateUniqueOrgCode(null);
+        } catch (SQLException e) {
+            return "{\"success\": false, \"message\": \"Registration failed. Please try again.\"}";
         }
         OrgRecord newOrg = new OrgRecord(nextOrgId++, orgName, orgCode);
         orgsByCode.put(orgCode, newOrg);
@@ -1749,7 +1865,7 @@ public class DatabaseHelper {
 
     public static String signupEmpWithGoogle(String email, String name, String orgCode) {
         String safeCode = orgCode != null ? orgCode.trim() : "";
-        String safeEmail = email != null ? email.trim() : "";
+        String safeEmail = normalizeEmail(email);
         Connection conn = connect();
         if (conn != null) {
             try {
@@ -1831,10 +1947,12 @@ public class DatabaseHelper {
                 return "{\"success\": true, \"token\": \"" + uuid + "\", \"role\": \"EMPLOYEE\", \"name\": \"" + escapeJson(name) + "\"}";
             } catch (Exception e) {
                 try { conn.close(); } catch (Exception ignored) {}
+                System.err.println("[Google Emp Signup Error] " + e.getMessage());
+                return "{\"success\": false, \"message\": \"Registration failed due to a server error. Please try again.\"}";
             }
         }
 
-        // Fallback Employee Google Signup
+        // In-memory mode (no database configured or reachable)
         UserRecord existing = usersByEmail.get(safeEmail);
         OrgRecord org = orgsByCode.get(safeCode.toUpperCase());
         if (org == null) {

@@ -3,9 +3,10 @@ const TIMEOUT_MS = 25000;
 export function getApiBaseUrl() {
     const origin = window.location.origin;
     if (!origin || origin === 'null' || origin.startsWith('file:') || origin.includes('localhost') || origin.includes('127.0.0.1')) {
-        return 'http://localhost:3000/api';
+        return 'http://localhost:3001/api';
     }
-    return 'https://mld-server.onrender.com/api';
+    // The deployed server hosts both this site and the API.
+    return `${origin}/api`;
 }
 
 async function fetchWithTimeout(resource, options = {}, timeout = TIMEOUT_MS) {

@@ -109,9 +109,11 @@ public class ApiServer {
     }
 
     private HttpServer serverInstance;
+    public static final int DEFAULT_PORT = 3001;
+    private int activePort = DEFAULT_PORT;
 
     public void startServer() throws IOException {
-        int port = 3000;
+        int port = DEFAULT_PORT;
         String portEnv = System.getenv("PORT");
         if (portEnv != null && !portEnv.isEmpty()) {
             try {
@@ -130,6 +132,7 @@ public class ApiServer {
 
     public void startServer(int port) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
+        this.activePort = port;
         this.serverInstance = server;
 
         server.createContext("/", new RootHandler());
@@ -204,6 +207,12 @@ public class ApiServer {
                 path = "/index.html";
             }
 
+            // Deployed image: the built React site lives in ./web and is served from here.
+            if (WEB_DIR.isDirectory() && !path.equals("/api") && !path.startsWith("/api/")) {
+                serveWebsite(exchange, path);
+                return;
+            }
+
             java.io.File baseDir = new java.io.File(".").getCanonicalFile();
             java.io.File file = new java.io.File(baseDir, path).getCanonicalFile();
 
@@ -245,6 +254,71 @@ public class ApiServer {
         }
     }
 
+    private static final java.io.File WEB_DIR = new java.io.File("web");
+
+    /** Serves a file from WEB_DIR; page URLs without a matching file get index.html (React Router). */
+    private void serveWebsite(HttpExchange exchange, String path) throws IOException {
+        String method = exchange.getRequestMethod();
+        if (!"GET".equals(method) && !"HEAD".equals(method)) {
+            exchange.sendResponseHeaders(405, -1);
+            exchange.close();
+            return;
+        }
+        java.io.File root = WEB_DIR.getCanonicalFile();
+        java.io.File file;
+        try {
+            file = new java.io.File(root, path).getCanonicalFile();
+        } catch (IOException badPath) {
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+            return;
+        }
+        boolean inside = file.getPath().startsWith(root.getPath() + java.io.File.separator);
+        if (!inside || !file.isFile()) {
+            boolean looksLikeFile = path.substring(path.lastIndexOf('/') + 1).contains(".");
+            if (!inside || looksLikeFile) {
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+                return;
+            }
+            file = new java.io.File(root, "index.html");
+        }
+        exchange.getResponseHeaders().set("Content-Type", contentTypeFor(file.getName()));
+        // Vite puts a content hash in /assets/ file names, so only those are safe to cache for long.
+        exchange.getResponseHeaders().set("Cache-Control",
+                path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache");
+        sendFile(exchange, file);
+    }
+
+    /** Streams the file: installers are ~80 MB and must not be loaded into a 512 MB container's heap. */
+    private static void sendFile(HttpExchange exchange, java.io.File file) throws IOException {
+        if ("HEAD".equals(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set("Content-Length", String.valueOf(file.length()));
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+            return;
+        }
+        exchange.sendResponseHeaders(200, file.length());
+        try (OutputStream os = exchange.getResponseBody()) {
+            java.nio.file.Files.copy(file.toPath(), os);
+        }
+    }
+
+    private static String contentTypeFor(String name) {
+        String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase();
+        switch (ext) {
+            case "html": return "text/html; charset=UTF-8";
+            case "css": return "text/css; charset=UTF-8";
+            case "js": return "application/javascript; charset=UTF-8";
+            case "json": return "application/json; charset=UTF-8";
+            case "svg": return "image/svg+xml";
+            case "png": return "image/png";
+            case "ico": return "image/x-icon";
+            case "woff2": return "font/woff2";
+            default: return "application/octet-stream";
+        }
+    }
+
     class DownloadAgentHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
@@ -257,6 +331,9 @@ public class ApiServer {
             try {
                 java.io.File fileToServe = new java.io.File("MLD-Agent.exe");
                 if (!fileToServe.exists()) {
+                    fileToServe = new java.io.File(WEB_DIR, "MLD-Agent.exe");
+                }
+                if (!fileToServe.exists()) {
                     fileToServe = new java.io.File("frontend/public/MLD-Agent.exe");
                 }
                 if (!fileToServe.exists()) {
@@ -266,14 +343,10 @@ public class ApiServer {
                     fileToServe = new java.io.File("MLD-Agent.jar");
                 }
                 if (fileToServe.exists()) {
-                    byte[] bytes = java.nio.file.Files.readAllBytes(fileToServe.toPath());
                     exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
                     exchange.getResponseHeaders().set("Content-Disposition",
                             "attachment; filename=\"" + fileToServe.getName() + "\"");
-                    exchange.sendResponseHeaders(200, bytes.length);
-                    try (OutputStream os = exchange.getResponseBody()) {
-                        os.write(bytes);
-                    }
+                    sendFile(exchange, fileToServe);
                 } else {
                     String msg = "MLD Agent executable not found on server.";
                     exchange.sendResponseHeaders(404, msg.length());
@@ -846,12 +919,14 @@ public class ApiServer {
 
     private void addCorsHeaders(HttpExchange exchange) {
         String origin = exchange.getRequestHeaders().getFirst("Origin");
-        String allowedOrigin = "http://localhost:3000"; // default safe fallback
+        String allowedOrigin = "http://localhost:" + activePort; // default safe fallback
 
-        if (origin != null && (origin.equals("http://localhost:3000") ||
+        if (origin != null && (origin.equals("http://localhost:" + activePort) ||
+                origin.equals("http://localhost:3001") ||
+                origin.equals("http://localhost:5173") ||
                 origin.equals("http://localhost:8000") ||
-                origin.equals("https://mld-server.onrender.com") ||
-                origin.equals("https://mld-main.onrender.com"))) {
+                origin.equals("https://mldpulse.com") ||
+                origin.equals("https://www.mldpulse.com"))) {
             allowedOrigin = origin;
         }
 
@@ -1037,13 +1112,13 @@ public class ApiServer {
                 return;
             }
 
+            // Alerts name colleagues and their scores: managers/admins only.
             String token = extractToken(exchange);
-            int orgId = DatabaseHelper.getOrgIdFromToken(token);
-            if (orgId == -1) {
-                exchange.sendResponseHeaders(401, -1);
-                exchange.close();
+            int orgId = requireAuthenticated(exchange);
+            if (orgId == -1)
                 return;
-            }
+            if (!requireManagerOrAdmin(exchange, token))
+                return;
 
             if ("DELETE".equals(exchange.getRequestMethod())) {
                 clearOrgAlerts(orgId);
@@ -1061,13 +1136,19 @@ public class ApiServer {
             boolean first = true;
 
             if (Main.isMonitoringActive(orgId)) {
-                // Live meeting in progress: stream real-time focus alerts under 50%
+                // Live meeting in progress: stream real-time focus alerts under 50%.
+                // One tracker can be registered under several tokens (web tab + desktop agent),
+                // so report each tracker once.
+                java.util.Set<service.AttentionAnalyzer> seen = java.util.Collections
+                        .newSetFromMap(new java.util.IdentityHashMap<>());
                 for (java.util.Map.Entry<String, service.AttentionAnalyzer> entry : Main.analyzers.entrySet()) {
                     String uuid = entry.getKey();
                     if (DatabaseHelper.getOrgIdFromToken(uuid) != orgId)
                         continue;
 
                     service.AttentionAnalyzer analyzer = entry.getValue();
+                    if (!seen.add(analyzer))
+                        continue;
                     if (analyzer.getTotalCount() > 0) {
                         double score = analyzer.getAttentionScore();
                         if (score < 0.5) {
@@ -1108,24 +1189,29 @@ public class ApiServer {
                 exchange.close();
                 return;
             }
+            // Org-wide analytics: managers/admins only.
             String token = extractToken(exchange);
-            int orgId = DatabaseHelper.getOrgIdFromToken(token);
-            if (orgId == -1) {
-                exchange.sendResponseHeaders(401, -1);
+            int orgId = requireAuthenticated(exchange);
+            if (orgId == -1)
                 return;
-            }
+            if (!requireManagerOrAdmin(exchange, token))
+                return;
 
             int focused = 0;
             int total = 0;
             java.util.List<Integer> history = new java.util.ArrayList<>();
 
             if (Main.isMonitoringActive(orgId)) {
+                java.util.Set<service.AttentionAnalyzer> seen = java.util.Collections
+                        .newSetFromMap(new java.util.IdentityHashMap<>());
                 for (java.util.Map.Entry<String, service.AttentionAnalyzer> entry : Main.analyzers.entrySet()) {
                     String uuid = entry.getKey();
                     if (DatabaseHelper.getOrgIdFromToken(uuid) != orgId)
                         continue;
 
                     service.AttentionAnalyzer analyzer = entry.getValue();
+                    if (!seen.add(analyzer))
+                        continue; // same person's tracker under a second token
                     focused += analyzer.getFocusedCount();
                     total += analyzer.getTotalCount();
                     if (history.isEmpty() && !analyzer.getFocusHistory().isEmpty()) {
@@ -1383,7 +1469,7 @@ public class ApiServer {
             // Fetch aggregated reports via local API call to include remote employees
             String jsonArray = "[]";
             try {
-                URL url = new URL("http://localhost:3000/api/engagement");
+                URL url = new URL("http://localhost:" + activePort + "/api/engagement");
                 HttpURLConnection con = (HttpURLConnection) url.openConnection();
                 con.setRequestMethod("GET");
                 con.setRequestProperty("Authorization", "Bearer " + token);
@@ -1544,12 +1630,10 @@ public class ApiServer {
                 exchange.close();
                 return;
             }
+            // Employee list includes everyone's email: managers/admins only.
             String token = extractToken(exchange);
-            if (token.isEmpty() || DatabaseHelper.getOrgIdFromToken(token) == -1) {
-                exchange.sendResponseHeaders(401, -1);
-                exchange.close();
+            if (!requireManagerOrAdmin(exchange, token))
                 return;
-            }
             String json = DatabaseHelper.getEmployeesByManagerToken(token);
             sendResponse(exchange, json);
         }

@@ -112,7 +112,7 @@ namespace MldAgent.Tray
         {
             try
             {
-                string url = !string.IsNullOrEmpty(_config.ServerUrl) ? _config.ServerUrl : "https://mld-main.onrender.com";
+                string url = !string.IsNullOrEmpty(_config.ServerUrl) ? _config.ServerUrl : "https://mldpulse.com";
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                 {
                     FileName = url,

@@ -18,7 +18,7 @@ CONFIG_PATH = Path.home() / ".mld_agent.properties"
 
 class LinuxAgentConfig:
     def __init__(self):
-        self.server_url = "https://mld-server.onrender.com"
+        self.server_url = "https://mldpulse.com"
         self.uuid = ""
         self.cpat_enabled = False
         self.load()

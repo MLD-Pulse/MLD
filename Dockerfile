@@ -1,15 +1,21 @@
+# Stage 1: build the React site (vite writes to ../dist)
+FROM node:22-slim AS web
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+# Stage 2: Java backend, which also serves the site from ./web
 FROM eclipse-temurin:17-jdk
 WORKDIR /app
 
-# Copy project files
 COPY lib ./lib
 COPY src ./src
-
-# Compile Java backend source files
 RUN mkdir -p bin && javac -cp "lib/postgresql-42.7.3.jar:src" -d bin src/main/Main.java src/api/*.java src/report/*.java src/service/*.java src/database/*.java
+COPY --from=web /app/dist ./web
 
-# Expose API server port
+ENV PORT=3000
 EXPOSE 3000
 
-# Start Java backend server
-CMD ["java", "-cp", "lib/postgresql-42.7.3.jar:bin:src", "main.Main"]
+CMD ["java", "-XX:MaxRAMPercentage=50", "-cp", "lib/postgresql-42.7.3.jar:bin", "main.Main"]

@@ -1,0 +1,8 @@
+.env
+.git
+**/node_modules
+dist
+bin
+build
+build-test
+wix*

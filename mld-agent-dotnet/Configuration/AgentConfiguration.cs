@@ -21,7 +21,7 @@ namespace MldAgent.Configuration
 
         public AgentConfiguration()
         {
-            ServerUrl = "https://mld-server.onrender.com";
+            ServerUrl = "https://mldpulse.com";
             Uuid = "";
             Email = "";
             EmployeeName = "Employee";
@@ -61,7 +61,7 @@ namespace MldAgent.Configuration
                                 val = val.Replace("\\:", ":").Replace("\\/", "/").Trim();
                                 if (!val.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !val.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                                 {
-                                    val = "https://mld-server.onrender.com";
+                                    val = "https://mldpulse.com";
                                 }
                                 config.ServerUrl = val;
                             }

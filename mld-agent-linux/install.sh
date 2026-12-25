@@ -3,7 +3,7 @@
 set -e
 
 TOKEN="$1"
-SERVER="${2:-https://mld-server.onrender.com}"
+SERVER="${2:-https://mldpulse.com}"
 
 echo "=================================================="
 echo "    MLD Desktop Agent - Linux Installation        "
